@@ -55,6 +55,17 @@ enum SettingsTheme {
             : NSColor.black.withAlphaComponent(0.30)
     }
 
+    static let primaryText = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return (dark ? NSColor.white : .black).withAlphaComponent(0.85)
+    }
+
+    static let link = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 111/255, green: 177/255, blue: 1, alpha: 1)
+            : NSColor(srgbRed: 6/255, green: 104/255, blue: 217/255, alpha: 1)
+    }
+
     /// demo --label-2：说明文字、分组标题、关于页副标题统一使用 0.55 透明度。
     static var secondaryText: NSColor {
         NSColor(name: nil) { appearance in
@@ -190,7 +201,7 @@ private final class SettingsTabButton: NSButton {
     }
 
     private func updateAppearance() {
-        let tint: NSColor = isActive ? .labelColor : SettingsTheme.tabIdleText
+        let tint: NSColor = isActive ? SettingsTheme.primaryText : SettingsTheme.tabIdleText
         iconView.image = isActive
             ? (icon.filledImage(pointSize: 24) ?? icon.image(pointSize: 24))
             : icon.image(pointSize: 24)
@@ -198,9 +209,17 @@ private final class SettingsTabButton: NSButton {
         label.stringValue = tabTitle
         label.font = .systemFont(ofSize: 12, weight: isActive ? .medium : .regular)
         label.textColor = tint
-        layer?.backgroundColor = isActive
-            ? NSColor.labelColor.withAlphaComponent(0.07).cgColor
-            : NSColor.clear.cgColor
+        updateTabBackground()
+    }
+
+    override func updateLayer() {
+        super.updateLayer()
+        updateTabBackground()
+    }
+
+    private func updateTabBackground() {
+        let opacity: CGFloat = isHighlighted ? 0.13 : (isActive ? 0.07 : 0)
+        layer?.backgroundColor = SettingsTheme.primaryText.withAlphaComponent(opacity).cgColor
     }
 }
 
@@ -212,11 +231,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onFastCaptureChanged: (() -> Void)?
     var onClose: (() -> Void)?
 
-    private let regionRecorder = HotKeyRecorderView(combo: Prefs.regionHotKey)
-    private let windowRecorder = HotKeyRecorderView(combo: Prefs.windowHotKey)
-    private let fullscreenRecorder = HotKeyRecorderView(combo: Prefs.fullscreenHotKey)
-    private let ocrRecorder = HotKeyRecorderView(combo: Prefs.ocrHotKey)
-    private let pinRecorder = HotKeyRecorderView(combo: Prefs.pinHotKey)
+    private lazy var regionRecorder = HotKeyRecorderView(combo: Prefs.regionHotKey)
+    private lazy var windowRecorder = HotKeyRecorderView(combo: Prefs.windowHotKey)
+    private lazy var fullscreenRecorder = HotKeyRecorderView(combo: Prefs.fullscreenHotKey)
+    private lazy var ocrRecorder = HotKeyRecorderView(combo: Prefs.ocrHotKey)
+    private lazy var pinRecorder = HotKeyRecorderView(combo: Prefs.pinHotKey)
 
     private var tabButtons: [SettingsTabButton] = []
     private var selectedTab = 0
@@ -238,12 +257,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let dockSwitch = SettingsSwitch()
     private let cancelOnSwitch = SettingsSwitch()
 
-    private let regionStatus = NSTextField(labelWithString: "")
-    private let windowStatus = NSTextField(labelWithString: "")
-    private let fullscreenStatus = NSTextField(labelWithString: "")
-    private let ocrStatus = NSTextField(labelWithString: "")
-    private let pinStatus = NSTextField(labelWithString: "")
-    private let conflictHint = NSTextField(labelWithString: "")
+    private lazy var regionStatus = NSTextField(labelWithString: "")
+    private lazy var windowStatus = NSTextField(labelWithString: "")
+    private lazy var fullscreenStatus = NSTextField(labelWithString: "")
+    private lazy var ocrStatus = NSTextField(labelWithString: "")
+    private lazy var pinStatus = NSTextField(labelWithString: "")
+    private lazy var conflictHint = NSTextField(labelWithString: "")
     private var states: [HotKeySlot: HotKeyState] = [:]
     private var conflictHintRow: NSTextField?
     private var generalStack: NSStackView?
@@ -267,7 +286,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.backgroundColor = SettingsTheme.contentBackground
         window.center()
         buildUI(in: window)
-        wireActions()
         refresh()
     }
 
@@ -345,8 +363,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pageContainer.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
 
         buildGeneralPage()
-        buildShortcutPage()
-        buildAboutPage()
         for page in [generalPage, shortcutPage, aboutPage] {
             page.translatesAutoresizingMaskIntoConstraints = false
             pageContainer.addSubview(page)
@@ -419,8 +435,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         formatPopup.action = #selector(changeFormat(_:))
         formatPopup.setAccessibilityLabel("保存格式")
         formatPopup.translatesAutoresizingMaskIntoConstraints = false
-        formatPopup.widthAnchor.constraint(equalToConstant: 172).isActive = true
-        formatPopup.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
         retinaSwitch.target = self
         retinaSwitch.action = #selector(toggleRetina)
@@ -554,16 +568,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         let name = NSTextField(labelWithString: "SnapKit")
         name.font = .systemFont(ofSize: 22, weight: .semibold)
+        name.textColor = SettingsTheme.primaryText
+        name.heightAnchor.constraint(equalToConstant: 26).isActive = true
         stack.addArrangedSubview(name)
 
         let version = NSTextField(labelWithString: "版本 \(appVersion)")
         version.font = .systemFont(ofSize: 12)
         version.textColor = SettingsTheme.secondaryText
+        version.heightAnchor.constraint(equalToConstant: 17).isActive = true
         stack.addArrangedSubview(version)
 
         let subtitle = NSTextField(labelWithString: "极简截图与标注工具")
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.textColor = SettingsTheme.secondaryText
+        subtitle.heightAnchor.constraint(equalToConstant: 17).isActive = true
         stack.addArrangedSubview(subtitle)
 
         let grid = NSStackView()
@@ -578,8 +596,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             action: #selector(openProject)
         )
         project.isBordered = false
-        project.contentTintColor = .linkColor
-        project.font = .systemFont(ofSize: 12)
+        project.attributedTitle = NSAttributedString(string: project.title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: SettingsTheme.link
+        ])
         project.toolTip = "在浏览器中打开项目地址"
 
         grid.addArrangedSubview(aboutRow("项目地址", project))
@@ -593,6 +612,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let footer = NSTextField(labelWithString: "无遥测 · 无第三方运行时依赖")
         footer.font = .systemFont(ofSize: 11)
         footer.textColor = SettingsTheme.tertiaryText
+        footer.heightAnchor.constraint(equalToConstant: 16).isActive = true
         stack.addArrangedSubview(footer)
         // demo: .footer { margin-top:4px }。
         stack.setCustomSpacing(16, after: grid)
@@ -634,6 +654,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             labelRow.orientation = .horizontal
             labelRow.alignment = .centerY
             labelRow.spacing = 0
+            labelRow.heightAnchor.constraint(equalToConstant: 18).isActive = true
             container.addArrangedSubview(labelRow)
         }
 
@@ -695,13 +716,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 12
+        row.heightAnchor.constraint(equalToConstant: 17).isActive = true
         return row
     }
 
     private func valueLabel(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 12)
-        label.textColor = .labelColor
+        label.textColor = SettingsTheme.primaryText
         return label
     }
 
@@ -797,11 +819,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refresh() {
-        regionRecorder.combo = Prefs.regionHotKey
-        windowRecorder.combo = Prefs.windowHotKey
-        fullscreenRecorder.combo = Prefs.fullscreenHotKey
-        ocrRecorder.combo = Prefs.ocrHotKey
-        pinRecorder.combo = Prefs.pinHotKey
+        if shortcutStack != nil {
+            regionRecorder.combo = Prefs.regionHotKey
+            windowRecorder.combo = Prefs.windowHotKey
+            fullscreenRecorder.combo = Prefs.fullscreenHotKey
+            ocrRecorder.combo = Prefs.ocrHotKey
+            pinRecorder.combo = Prefs.pinHotKey
+        }
 
         if let directory = Prefs.saveDirectory {
             pathLabel.stringValue = (directory.path as NSString).abbreviatingWithTildeInPath
@@ -813,8 +837,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         launchSwitch.setOn(Prefs.launchAtLogin, animated: false)
         fastCaptureSwitch.setOn(Prefs.fastCapture, animated: false)
 
-        permissionLabel.stringValue = ScreenPermission.isGranted ? "已授权" : "未授权"
-        permissionLabel.textColor = ScreenPermission.isGranted ? .systemGreen : .systemOrange
+        let granted = ScreenPermission.isGranted
+        permissionLabel.stringValue = granted ? "已授权" : "未授权"
+        permissionLabel.textColor = granted ? .systemGreen : .systemOrange
         dockSwitch.setOn(Prefs.showDockIcon, animated: false)
         cancelOnSwitch.setOn(Prefs.cancelOnAppSwitch, animated: false)
 
@@ -822,6 +847,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refreshHotKeyStatus() {
+        guard shortcutStack != nil else { return }
         regionRecorder.setStatus(states[.region])
         windowRecorder.setStatus(states[.window])
         fullscreenRecorder.setStatus(states[.fullscreen])
@@ -870,7 +896,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func settingsRow(_ title: String, description: String? = nil, control: NSView) -> NSStackView {
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .systemFont(ofSize: 14, weight: .regular)
-        titleLabel.textColor = .labelColor
+        titleLabel.textColor = SettingsTheme.primaryText
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
 
@@ -884,17 +910,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         titleLabel.heightAnchor.constraint(equalToConstant: 20).isActive = true
         info.addArrangedSubview(titleLabel)
         if let description, !description.isEmpty {
-            let descLabel = NSTextField(labelWithString: "")
-            // AppKit 的 13pt 中文比 demo 的 CSS 13px 约宽 4%；轻微收紧字距，
-            // 让最长的快捷截图说明在 demo 的信息区内完整显示。
-            descLabel.attributedStringValue = NSAttributedString(
-                string: description,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 13, weight: .regular),
-                    .foregroundColor: SettingsTheme.secondaryText,
-                    .kern: -0.5
-                ]
-            )
+            let descLabel = NSTextField(labelWithString: description)
+            descLabel.font = .systemFont(ofSize: 13)
+            descLabel.textColor = SettingsTheme.secondaryText
             descLabel.lineBreakMode = .byTruncatingTail
             descLabel.maximumNumberOfLines = 1
             descLabel.allowsDefaultTighteningForTruncation = true
@@ -961,6 +979,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func showTab(_ index: Int) {
         let selected = min(max(index, 0), 2)
+        if selected != 0 { formatPopup.closeList() }
+        if selected == 1, shortcutStack == nil {
+            buildShortcutPage()
+            wireActions()
+            refreshHotKeyStatus()
+        } else if selected == 2, aboutStack == nil {
+            buildAboutPage()
+        }
         selectedTab = selected
         for (index, button) in tabButtons.enumerated() {
             button.isActive = index == selected
@@ -1083,9 +1109,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func changeFormat(_ sender: SettingsPopUpButton) {
         guard SaveFormat.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
         Prefs.saveFormat = SaveFormat.allCases[sender.indexOfSelectedItem]
-        // 菜单选择由 NSPopUpButtonCell 处理；这里再同步一次自绘标题，避免系统不回调
-        // selectItem(at:) 的实现差异导致标题停留在旧值。
-        sender.refreshTitle()
     }
 
     @objc private func toggleRetina() {
@@ -1207,11 +1230,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        regionRecorder.cancelRecording()
-        windowRecorder.cancelRecording()
-        fullscreenRecorder.cancelRecording()
-        ocrRecorder.cancelRecording()
-        pinRecorder.cancelRecording()
+        formatPopup.closeList()
+        if shortcutStack != nil {
+            regionRecorder.cancelRecording()
+            windowRecorder.cancelRecording()
+            fullscreenRecorder.cancelRecording()
+            ocrRecorder.cancelRecording()
+            pinRecorder.cancelRecording()
+        }
         onClose?()
         onClose = nil
     }

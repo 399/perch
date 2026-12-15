@@ -121,215 +121,279 @@ final class SettingsSwitch: NSControl {
 }
 
 
-/// demo `.popup select`：32pt 高、8pt 圆角、白底、#EBEBEB 描边，右侧自绘三角。
-/// 保留 NSPopUpButton 的菜单行为，但完全隐藏系统 bezel/箭头，文字由内部 label 绘制。
+/// 按钮和格式选择器共享表面；用 AppKit 的高亮状态跟踪拖出、松开和键盘激活。
 @MainActor
-final class SettingsPopUpButton: NSPopUpButton {
-    private let valueLabel = NSTextField(labelWithString: "")
-    private let chevron = SettingsChevronView()
+class SettingsButton: NSButton {
+    private var hovering = false
+    private var pressed = false
+    private var tracking: NSTrackingArea?
+    var expanded = false { didSet { needsDisplay = true } }
+    var isOption = false
 
-    convenience init() {
-        self.init(frame: .zero, pullsDown: false)
-    }
-
-    override init(frame frameRect: NSRect, pullsDown flag: Bool) {
-        super.init(frame: frameRect, pullsDown: flag)
-        translatesAutoresizingMaskIntoConstraints = false
-        isBordered = false
-        bezelStyle = .regularSquare
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.borderWidth = 1
-        layer?.masksToBounds = false
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.05
-        layer?.shadowRadius = 2
-        layer?.shadowOffset = CGSize(width: 0, height: -1)
-
-        valueLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
-        valueLabel.textColor = .labelColor
-        valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(valueLabel)
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(chevron)
-        NSLayoutConstraint.activate([
-            valueLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            valueLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -6),
-            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 7),
-            chevron.heightAnchor.constraint(equalToConstant: 5)
-        ])
-        widthAnchor.constraint(equalToConstant: 172).isActive = true
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.popUpButton)
-        updateAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 172, height: 32) }
-
-    /// 系统 popup 的 draw 会绘制 bezel、标题和箭头；这里全部交给 layer + 子视图。
-    override func draw(_ dirtyRect: NSRect) {}
-
-    /// AppKit 传入的是父视图坐标，必须先用 super.hitTest 判断，再统一返回 self，
-    /// 否则位于非零 x 的 popup 会把所有点击都判成空白（实测保存格式点不开）。
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard super.hitTest(point) != nil else { return nil }
-        return self
-    }
-
-    /// 设置窗口从菜单栏打开时，第一次点击也应该直接展开菜单/触发按钮。
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateAppearance()
-    }
-
-    override func addItems(withTitles itemTitles: [String]) {
-        super.addItems(withTitles: itemTitles)
-        refreshTitle()
-    }
-
-    override func selectItem(at index: Int) {
-        super.selectItem(at: index)
-        refreshTitle()
-    }
-
-    override func selectItem(withTitle title: String) {
-        super.selectItem(withTitle: title)
-        refreshTitle()
-    }
-
-    func refreshTitle() {
-        valueLabel.stringValue = titleOfSelectedItem ?? ""
-        valueLabel.textColor = .labelColor
-    }
-
-    private func updateAppearance() {
-        layer?.backgroundColor = SettingsTheme.popupBackground.cgColor
-        layer?.borderColor = SettingsTheme.popupBorder.cgColor
-        chevron.tintColor = SettingsTheme.secondaryText
-        needsDisplay = true
-    }
-}
-
-/// 自绘 7×5 下拉三角。
-@MainActor
-private final class SettingsChevronView: NSView {
-    var tintColor: NSColor = .secondaryLabelColor {
-        didSet { needsDisplay = true }
-    }
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: 0, y: 0))
-        path.line(to: NSPoint(x: bounds.width, y: 0))
-        path.line(to: NSPoint(x: bounds.width / 2, y: bounds.height))
-        path.close()
-        tintColor.setFill()
-        path.fill()
-    }
-}
-
-/// 设置页白色按钮，固定 32pt 高，尺寸对齐 demo 的 `.btn`。
-@MainActor
-final class SettingsButton: NSButton {
     init(title: String, target: AnyObject?, action: Selector?) {
         super.init(frame: .zero)
-        self.title = title
         self.target = target
         self.action = action
         isBordered = false
         bezelStyle = .regularSquare
-        focusRingType = .none
-        setButtonType(.momentaryChange)
-        alignment = .center
+        setButtonType(.momentaryPushIn)
+        (cell as? NSButtonCell)?.highlightsBy = []
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.borderWidth = 1
-        layer?.backgroundColor = buttonBackground.cgColor
-        layer?.borderColor = buttonBorder.cgColor
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.05
         layer?.shadowRadius = 2
         layer?.shadowOffset = CGSize(width: 0, height: -1)
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 32).isActive = true
-        updateAppearance()
+        setLabel(title)
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { fatalError() }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        super.updateLayer()
-        layer?.backgroundColor = buttonBackground.cgColor
-        layer?.borderColor = buttonBorder.cgColor
+    func setLabel(_ text: String, size: CGFloat = 14, inset: CGFloat = 0) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = inset == 0 ? .center : .left
+        style.firstLineHeadIndent = inset
+        attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: size, weight: .medium),
+            .foregroundColor: SettingsTheme.primaryText, .paragraphStyle: style
+        ])
+        invalidateIntrinsicContentSize()
     }
 
-    private var buttonBackground: NSColor {
-        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 91.0 / 255.0, green: 91.0 / 255.0, blue: 91.0 / 255.0, alpha: 1)
-            : .white
-    }
-
-    private var buttonBorder: NSColor {
-        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.14)
-            : NSColor(srgbRed: 235.0 / 255.0, green: 235.0 / 255.0, blue: 235.0 / 255.0, alpha: 1)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsDisplay = true
-        updateAppearance()
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ceil(attributedTitle.size().width) + 22, height: 32)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    /// demo .btn 的左右 padding 各 10px。直接按文字宽度 +20 计算，
-    /// 避免 AppKit 原生按钮 cell 自带的额外留白把按钮撑宽。
-    override var intrinsicContentSize: NSSize {
-        let titleWidth = attributedTitle.size().width
-        let width = titleWidth > 0 ? ceil(titleWidth + 20) : super.intrinsicContentSize.width
-        return NSSize(width: width, height: 32)
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        super.updateLayer()
+        if pressed != isHighlighted {
+            pressed = isHighlighted
+            animatePress(pressed)
+        }
+        let active = pressed || expanded
+        let hover = hovering && isEnabled
+        let dark = SettingsTheme.isDark
+        let normal = isOption ? SettingsTheme.contentBackground : SettingsTheme.popupBackground
+        let shade = active ? (dark ? 112 : 235) : (dark ? (isOption ? 48 : 101) : 247)
+        let bg = active || hover || (isOption && state == .on) ? NSColor(srgbRed: CGFloat(shade)/255, green: CGFloat(shade)/255, blue: CGFloat(shade)/255, alpha: 1) : normal
+        let border = active || hover ? SettingsTheme.primaryText.withAlphaComponent(active ? 0.28 : 0.18) : SettingsTheme.popupBorder
+        guard let layer else { return }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            for (key, previous, color) in [("backgroundColor", layer.backgroundColor, bg), ("borderColor", layer.borderColor, border)] {
+                guard let old = previous, old != color.cgColor else { continue }
+                let fade = CABasicAnimation(keyPath: key)
+                fade.fromValue = layer.presentation()?.value(forKey: key) ?? old
+                fade.toValue = color.cgColor
+                fade.duration = 0.15
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(fade, forKey: key)
+            }
+        }
+        layer.backgroundColor = bg.cgColor
+        layer.borderColor = border.cgColor
     }
 
-    func setButtonTitle(_ title: String) {
-        self.title = title
-        updateAppearance()
+    private func animatePress(_ flag: Bool) {
+        guard !isOption, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer else { return }
+        let animation = CABasicAnimation(keyPath: "transform")
+        let dx = bounds.width * (0.5 - layer.anchorPoint.x) * 0.02
+        let dy = bounds.height * (0.5 - layer.anchorPoint.y) * 0.02
+        let down = CATransform3DScale(CATransform3DMakeTranslation(dx, dy, 0), 0.98, 0.98, 1)
+        animation.fromValue = layer.presentation()?.transform ?? (flag ? CATransform3DIdentity : down)
+        animation.toValue = flag ? down : CATransform3DIdentity
+        animation.duration = flag ? 0.22 : 0.42
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1)
+        animation.fillMode = .forwards
+        animation.isRemovedOnCompletion = !flag
+        layer.add(animation, forKey: "press")
+    }
+}
+
+/// 格式选项用同一套按钮，不依赖系统菜单的蓝色选中条或系统字号。
+@MainActor
+final class SettingsPopUpButton: SettingsButton {
+    private var titles: [String] = []
+    private(set) var indexOfSelectedItem = -1
+    var numberOfItems: Int { titles.count }
+    private let arrow = NSImageView()
+    private var list: SettingsListPanel?
+    private var outsideClick: Any?
+
+    init() {
+        super.init(title: "", target: nil, action: nil)
+        widthAnchor.constraint(equalToConstant: 172).isActive = true
+        alignment = .left
+        arrow.image = TablerIcon.chevronDown.image(pointSize: 16)
+        arrow.contentTintColor = SettingsTheme.secondaryText
+        arrow.translatesAutoresizingMaskIntoConstraints = false
+        arrow.wantsLayer = true
+        addSubview(arrow)
+        NSLayoutConstraint.activate([arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+                                     arrow.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        setAccessibilityRole(.popUpButton)
     }
 
-    private func updateAppearance() {
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 14, weight: .medium),
-                .foregroundColor: NSColor.labelColor
-            ]
-        )
-        needsDisplay = true
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 172, height: 32) }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    func addItems(withTitles items: [String]) {
+        titles.append(contentsOf: items)
+        if indexOfSelectedItem < 0 { selectItem(at: 0) }
+    }
+    func selectItem(at index: Int) {
+        guard titles.indices.contains(index) else { return }
+        indexOfSelectedItem = index
+        setLabel(titles[index], size: 13.5, inset: 10)
+        setAccessibilityValue(titles[index])
+    }
+
+    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+        if let list { list.dismiss(); return true }
+        guard let window, !titles.isEmpty else { return false }
+        let panel = SettingsListPanel(titles: titles, selected: indexOfSelectedItem, width: bounds.width)
+        list = panel
+        setOpen(true)
+        outsideClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let list = self.list, event.window !== list else { return event }
+            let onTrigger = event.window === self.window && self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+            list.dismiss()
+            return onTrigger ? nil : event
+        }
+        panel.onDismiss = { [weak self] index in
+            guard let self else { return }
+            if let monitor = self.outsideClick { NSEvent.removeMonitor(monitor) }
+            self.outsideClick = nil
+            self.list = nil
+            self.setOpen(false)
+            if let index { self.commit(index) }
+        }
+        let rect = window.convertToScreen(convert(bounds, to: nil))
+        var y = rect.minY - panel.frame.height - 4
+        if let screen = window.screen, y < screen.visibleFrame.minY { y = rect.maxY + 4 }
+        panel.setFrameOrigin(NSPoint(x: rect.minX, y: y))
+        window.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+        return true
+    }
+    private func commit(_ index: Int) {
+        selectItem(at: index)
+        _ = super.sendAction(action, to: target)
+    }
+    private func setOpen(_ value: Bool) {
+        expanded = value
+        setAccessibilityExpanded(value)
+        guard let layer = arrow.layer else { return }
+        let x = arrow.bounds.width * (0.5 - layer.anchorPoint.x)
+        let y = arrow.bounds.height * (0.5 - layer.anchorPoint.y)
+        let angle: CGFloat = value ? .pi : 0
+        let transform = CATransform3DRotate(CATransform3DMakeTranslation(x, y, 0), angle, 0, 0, 1)
+        let target = CATransform3DTranslate(transform, -x, -y, 0)
+        let rotation = CABasicAnimation(keyPath: "transform")
+        rotation.fromValue = layer.presentation()?.transform ?? layer.transform
+        rotation.toValue = target
+        rotation.duration = 0.2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = target
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { layer.add(rotation, forKey: "expand") }
+        CATransaction.commit()
+    }
+    override func keyDown(with event: NSEvent) {
+        if [36, 125, 126].contains(event.keyCode) { performClick(nil) } else { super.keyDown(with: event) }
+    }
+    func closeList() { list?.dismiss() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { list?.dismiss() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+}
+
+@MainActor
+private final class SettingsListPanel: NSPanel {
+    var onDismiss: ((Int?) -> Void)?
+    private var options: [SettingsButton] = []
+    private var cursor: Int
+    override var canBecomeKey: Bool { true }
+
+    init(titles: [String], selected: Int, width: CGFloat) {
+        cursor = selected
+        let rect = NSRect(x: 0, y: 0, width: width, height: CGFloat(titles.count * 36 + 6))
+        super.init(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        let stack = NSStackView(frame: rect)
+        stack.orientation = .vertical
+        stack.spacing = 4
+        stack.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+        stack.wantsLayer = true
+        stack.layer?.backgroundColor = SettingsTheme.contentBackground.cgColor
+        stack.layer?.cornerRadius = 14
+        stack.layer?.borderWidth = 1
+        stack.layer?.borderColor = SettingsTheme.popupBorder.cgColor
+        contentView = stack
+        for (index, title) in titles.enumerated() {
+            let row = SettingsButton(title: title, target: self, action: #selector(choose(_:)))
+            row.tag = index
+            row.isOption = true
+            row.alignment = .left
+            row.setLabel(title, inset: 8)
+            row.layer?.cornerRadius = 10
+            row.layer?.borderWidth = 0
+            row.layer?.shadowOpacity = 0
+            row.widthAnchor.constraint(equalToConstant: width - 10).isActive = true
+            row.state = index == selected ? .on : .off
+            row.setAccessibilitySelected(index == selected)
+            options.append(row)
+            stack.addArrangedSubview(row)
+        }
+    }
+    @objc private func choose(_ sender: NSButton) { dismiss(sender.tag) }
+    override func resignKey() { super.resignKey(); dismiss() }
+    override func cancelOperation(_ sender: Any?) { dismiss() }
+    override func sendEvent(_ event: NSEvent) {
+        guard event.type == .keyDown else { super.sendEvent(event); return }
+        switch event.keyCode {
+        case 53: dismiss()
+        case 36, 76, 49: dismiss(cursor)
+        case 125, 126:
+            cursor = min(options.count - 1, max(0, cursor + (event.keyCode == 125 ? 1 : -1)))
+            for row in options { row.state = row.tag == cursor ? .on : .off; row.needsDisplay = true }
+        case 48:
+            let owner = parent
+            dismiss()
+            owner?.sendEvent(event)
+        default:
+            if let key = event.charactersIgnoringModifiers, !key.isEmpty,
+               let index = options.firstIndex(where: { $0.attributedTitle.string.lowercased().hasPrefix(key.lowercased()) }) {
+                dismiss(index)
+            } else { super.sendEvent(event) }
+        }
+    }
+    func dismiss(_ index: Int? = nil) {
+        guard let callback = onDismiss else { return }
+        onDismiss = nil
+        parent?.removeChildWindow(self)
+        orderOut(nil)
+        callback(index)
     }
 }

@@ -34,7 +34,7 @@ enum ImageExporter {
         return ctx.makeImage()
     }
 
-    static func pngData(_ image: CGImage) -> Data? {
+    static func pngData(_ image: CGImage, pointSize: CGSize? = nil) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             data as CFMutableData,
@@ -42,18 +42,24 @@ enum ImageExporter {
             1,
             nil
         ) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
+        // 剪贴板只写显示密度，不重采样。支持 DPI 的应用可恢复截图的逻辑尺寸。
+        var properties: [CFString: Any] = [:]
+        if let size = pointSize, size.width > 0, size.height > 0 {
+            properties[kCGImagePropertyDPIWidth] = 72 * CGFloat(image.width) / size.width
+            properties[kCGImagePropertyDPIHeight] = 72 * CGFloat(image.height) / size.height
+        }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }
 
-    static func copyToPasteboard(_ image: CGImage) {
+    static func copyToPasteboard(_ image: CGImage, pointSize: CGSize? = nil) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
 
         // 无边框截图通常很大；只编码 PNG，避免再生成一份未压缩 TIFF
         // 让剪贴板内存翻倍。PNG 已是 macOS 应用通用的图片粘贴格式。
-        if let png = pngData(image) {
+        if let png = pngData(image, pointSize: pointSize) {
             pasteboard.setData(png, forType: .png)
         } else if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation {
             // 只在 PNG 编码失败时兜底，正常路径不会走这里。

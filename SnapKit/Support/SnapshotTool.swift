@@ -688,12 +688,16 @@ enum SnapshotTool {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         ImageExporter.copyToPasteboard(image)
-        let decoded = ClipboardPin.imageFromPasteboard()
-        let imageOK = decoded?.width == image.width && decoded?.height == image.height
+        let pin = ClipboardPin.read()
+        let imageOK = pin?.image.width == image.width && pin?.image.height == image.height
+            && NSScreen.screens.allSatisfy { screen in
+                pin?.displaySize(on: screen) == CGSize(width: CGFloat(image.width) / screen.backingScaleFactor,
+                                                      height: CGFloat(image.height) / screen.backingScaleFactor)
+            }
 
         pasteboard.clearContents()
         pasteboard.setString("SnapKit 贴图文字\n第二行", forType: .string)
-        let textImage = ClipboardPin.imageFromPasteboard()
+        let textImage = ClipboardPin.read()?.image
         let textOK = textImage != nil && textImage!.width >= 160 && textImage!.height >= 48
         pasteboard.clearContents()
 
@@ -739,12 +743,10 @@ enum SnapshotTool {
             exit(1)
         }
         let image = demoImage()
-        let rect = CGRect(
-            x: screen.frame.midX - CGFloat(image.width) / 2,
-            y: screen.frame.midY - CGFloat(image.height) / 2,
-            width: CGFloat(image.width),
-            height: CGFloat(image.height)
-        )
+        let rect = CGRect(x: screen.frame.minX, y: screen.frame.minY,
+                          width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2)
+        let oldRetina = Prefs.retinaDownscale
+        Prefs.retinaDownscale = true
         let oldShow = Prefs.showAfterCapture
         let oldCopy = Prefs.copyAfterCapture
         let oldSave = Prefs.saveAfterCapture
@@ -757,7 +759,10 @@ enum SnapshotTool {
         coordinator.deliverCapture(image, screen: screen, captureRect: rect)
 
         let png = NSPasteboard.general.data(forType: .png)
-        let ok = png != nil && coordinator.editorCount == 0
+        let decoded = png.flatMap { NSBitmapImageRep(data: $0) }
+        let ok = decoded?.pixelsWide == image.width && decoded?.pixelsHigh == image.height
+            && abs((decoded?.size.width ?? 0) - rect.width) < 0.5 && coordinator.editorCount == 0
+        Prefs.retinaDownscale = oldRetina
         Prefs.showAfterCapture = oldShow
         Prefs.copyAfterCapture = oldCopy
         Prefs.saveAfterCapture = oldSave
@@ -1193,9 +1198,10 @@ enum SnapshotTool {
         print("settings layout issues=\(issues) metrics=\(metrics)")
         ok = ok && issues.isEmpty
         // 三个页面的 stack 高度必须与 Safari 中打开的 demo 1:1。
-        ok = ok && metrics["generalHeight"] == 639
-        ok = ok && metrics["shortcutHeight"] == 374
-        ok = ok && metrics["aboutHeight"] == 313
+        // HTML 基线：分组标题 18pt，关于页按各行实际行高计算（不含 73pt 顶栏）。
+        ok = ok && metrics["generalHeight"] == 645
+        ok = ok && metrics["shortcutHeight"] == 376
+        ok = ok && metrics["aboutHeight"] == 325
         controller.close()
 
         // 格式与 Retina 缩放必须真的写进文件，而不是只改设置值。
@@ -1571,8 +1577,6 @@ enum SnapshotTool {
             width: CGFloat(image.width),
             height: CGFloat(image.height)
         )
-        let originalMouse = NSEvent.mouseLocation
-
         let controller = InlineEditorController(image: image, screen: screen, captureRect: rect)
         controller.showWindow(nil)
         guard let window = controller.window,
@@ -1580,31 +1584,49 @@ enum SnapshotTool {
             print("EDITOR PASSTHROUGH: FAIL no window")
             exit(1)
         }
-        let visibleAfterShow = window.isVisible
-
-        // 指针在截图外：应保留窗口但鼠标穿透。
-        CGWarpMouseCursorPosition(CGPoint(x: screen.frame.minX + 8, y: screen.frame.minY + 8))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        let outsideIgnored = window.ignoresMouseEvents
-        let survivedOutside = window.isVisible
-
-        // 指针回到截图内：恢复接收鼠标，可继续拖拽/编辑。
-        CGWarpMouseCursorPosition(CGPoint(x: rect.midX, y: rect.midY))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        let insideInteractive = !window.ignoresMouseEvents
-        let firstClickAccepted = canvas.acceptsFirstMouse(for: nil)
-        let stillVisible = window.isVisible
-
-        // 再移出：重新穿透，证明不是一次性状态。
-        CGWarpMouseCursorPosition(CGPoint(x: screen.frame.minX + 8, y: screen.frame.minY + 8))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        let outsideIgnoredAgain = window.ignoresMouseEvents
-
-        let ok = visibleAfterShow && survivedOutside && outsideIgnored
-            && insideInteractive && firstClickAccepted && stillVisible && outsideIgnoredAgain
-        print("EDITOR PASSTHROUGH: \(ok ? "OK" : "FAIL") visible=\(visibleAfterShow) outsideIgnored=\(outsideIgnored) insideInteractive=\(insideInteractive) firstClick=\(firstClickAccepted) visible=\(stillVisible) outsideAgain=\(outsideIgnoredAgain)")
+        let bar = controller.toolbarForDiagnostics
+        let empty = CGPoint(x: 8, y: 8)
+        let center = CGPoint(x: canvas.imageRect.midX, y: canvas.imageRect.midY)
+        let menu = CGPoint(x: bar.frame.midX, y: bar.frame.midY)
+        controller.updateMousePassthrough(at: empty)
+        controller.updateMousePassthrough(at: menu)
+        let hidden = bar.isHidden && window.ignoresMouseEvents && window.isVisible
+        controller.updateMousePassthrough(at: center)
+        let inside = !bar.isHidden && !window.ignoresMouseEvents && canvas.acceptsFirstMouse(for: nil)
+        controller.updateMousePassthrough(at: CGPoint(x: center.x, y: canvas.imageRect.minY - 6))
+        let bridge = !bar.isHidden && window.ignoresMouseEvents
+        controller.updateMousePassthrough(at: menu)
+        let usable = !bar.isHidden && !window.ignoresMouseEvents
+        controller.updateMousePassthrough(at: empty)
+        var ok = hidden && inside && bridge && usable && bar.isHidden && window.ignoresMouseEvents && window.isVisible
+        print("hidden=\(hidden) inside=\(inside) bridge=\(bridge) usable=\(usable)")
+        if let other = NSScreen.screens.first(where: { $0 !== screen }) {
+            controller.updateMousePassthrough(at: center)
+            func send(_ type: NSEvent.EventType, _ global: CGPoint) {
+                guard let e = NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: global),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { ok = false; return }
+                switch type {
+                case .leftMouseDown: canvas.mouseDown(with: e)
+                case .leftMouseDragged: canvas.mouseDragged(with: e)
+                default: canvas.mouseUp(with: e)
+                }
+            }
+            let grip = CGPoint(x: rect.midX + 10, y: rect.midY + 5)
+            send(.leftMouseDown, grip)
+            for destination in [other, screen] {
+                let goal = CGPoint(x: destination.frame.midX + 10, y: destination.frame.midY + 5)
+                send(.leftMouseDragged, goal)
+                let actual = window.convertToScreen(canvas.imageRect)
+                ok = ok && window.frame == destination.frame && actual.size == rect.size
+                    && abs(actual.midX + 10 - goal.x) < 1 && abs(actual.midY + 5 - goal.y) < 1
+                    && canvas.bounds.contains(bar.frame)
+                print("drag screen=\(window.frame) image=\(actual)")
+            }
+            send(.leftMouseUp, grip)
+        }
+        print("EDITOR PASSTHROUGH: \(ok ? "OK" : "FAIL")")
         controller.close()
-        CGWarpMouseCursorPosition(originalMouse)
         exit(ok ? 0 : 1)
     }
 
@@ -1695,7 +1717,7 @@ enum SnapshotTool {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString("SnapKit 剪贴板钉图\n支持中文与多行文字，\n自动换行并以图片显示。", forType: .string)
-        guard let image = ClipboardPin.imageFromPasteboard() else {
+        guard let image = ClipboardPin.read()?.image else {
             print("PIN RENDER: FAIL")
             NSApp.terminate(nil)
             return

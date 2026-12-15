@@ -3,27 +3,40 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// 把剪贴板里的图片或纯文本变成可钉在屏幕上的 CGImage。
-enum ClipboardPin {
-    static func imageFromPasteboard() -> CGImage? {
+struct ClipboardPin {
+    let image: CGImage
+    private let text: Bool
+
+    func displaySize(on screen: NSScreen) -> CGSize {
+        // 位图按目标屏幕一像素对一像素显示；文字是内部固定 2× 排版。
+        let density = text ? 2 : screen.backingScaleFactor
+        let width = CGFloat(image.width) / density
+        let height = CGFloat(image.height) / density
+        let visible = screen.visibleFrame
+        let fit = min(1, (visible.width - 24) / width, (visible.height - 24) / height)
+        return CGSize(width: width * fit, height: height * fit)
+    }
+
+    static func read() -> ClipboardPin? {
         let pasteboard = NSPasteboard.general
 
         if let data = pasteboard.data(forType: .png),
            let image = decode(data) {
-            return image
+            return ClipboardPin(image: image, text: false)
         }
         if let data = pasteboard.data(forType: .tiff),
            let image = decode(data) {
-            return image
+            return ClipboardPin(image: image, text: false)
         }
         if let image = NSImage(pasteboard: pasteboard) {
             var rect = CGRect(origin: .zero, size: image.size)
             if let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
-                return cgImage
+                return ClipboardPin(image: cgImage, text: false)
             }
         }
         if let text = pasteboard.string(forType: .string),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return renderText(text)
+            return renderText(text).map { ClipboardPin(image: $0, text: true) }
         }
         return nil
     }

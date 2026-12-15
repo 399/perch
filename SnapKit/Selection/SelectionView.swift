@@ -27,6 +27,7 @@ final class SelectionView: NSView {
     private var hoverWindow: WindowHit?
 
     private var lastMousePoint: CGPoint?
+    private lazy var colorSampler = ColorSampler()
     private var lastSample: SampledColor?
     private var colorFormat: ColorFormat = .hex
     private var shiftIsDown = false
@@ -547,7 +548,7 @@ final class SelectionView: NSView {
         let sy = CGFloat(image.height) / max(bounds.height, 1)
         let px = min(max(Int((point.x * sx).rounded(.down)), 0), image.width - 1)
         let py = min(max(Int(((bounds.height - point.y) * sy).rounded(.down)), 0), image.height - 1)
-        return ColorSampler.sample(image, px: px, py: py)
+        return colorSampler.sample(image, px: px, py: py)
     }
 
     private func resetInteraction() {

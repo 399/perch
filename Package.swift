@@ -11,6 +11,12 @@ let package = Package(
         .executableTarget(
             name: "SnapKit",
             path: "SnapKit",
+            // 旧独立窗口编辑器仅保留源码；实际编辑入口为 InlineEditorController。
+            exclude: [
+                "Editor/EditorWindow.swift",
+                "Editor/EditorWindowController.swift",
+                "Editor/AnnotationCanvasView.swift"
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ScreenCaptureKit"),

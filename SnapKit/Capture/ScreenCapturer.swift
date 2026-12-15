@@ -46,17 +46,35 @@ extension NSScreen {
 }
 
 enum ScreenCapturer {
-    /// 采集整块显示器，输出 Retina 原生像素尺寸。
-    static func captureScreen(_ screen: NSScreen) async throws -> CGImage {
+    private static func shareableContent() async throws -> SCShareableContent {
         guard ScreenPermission.isGranted else { throw CaptureError.permissionDenied }
-
-        let content: SCShareableContent
         do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
             throw CaptureError.underlying(error.localizedDescription)
         }
+    }
 
+    /// 只在一次选区冻结期间共享列表。查询失败时，下一块屏仍可重新查询。
+    @MainActor
+    static func captureScreens(_ screens: [NSScreen]) async -> [CGDirectDisplayID: CGImage] {
+        var images: [CGDirectDisplayID: CGImage] = [:]
+        var content: SCShareableContent?
+        for screen in screens {
+            if content == nil { content = try? await shareableContent() }
+            guard let content else { continue }
+            images[screen.displayID] = try? await captureScreen(screen, content: content)
+        }
+        return images
+    }
+
+    /// 采集整块显示器，输出 Retina 原生像素尺寸。
+    static func captureScreen(_ screen: NSScreen) async throws -> CGImage {
+        let content = try await shareableContent()
+        return try await captureScreen(screen, content: content)
+    }
+
+    private static func captureScreen(_ screen: NSScreen, content: SCShareableContent) async throws -> CGImage {
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
             throw CaptureError.displayNotFound
         }
@@ -80,14 +98,7 @@ enum ScreenCapturer {
 
     /// 采集单个窗口（不含本应用窗口）。
     static func captureWindow(id: CGWindowID, scale: CGFloat) async throws -> CGImage {
-        guard ScreenPermission.isGranted else { throw CaptureError.permissionDenied }
-
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch {
-            throw CaptureError.underlying(error.localizedDescription)
-        }
+        let content = try await shareableContent()
 
         guard let window = content.windows.first(where: { $0.windowID == id }) else {
             throw CaptureError.windowNotFound

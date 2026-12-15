@@ -23,7 +23,7 @@ final class CaptureCoordinator {
 
     /// 把剪贴板里的图片（或文字渲染成的图片）直接钉在指针附近。
     func pinClipboard() {
-        guard let image = ClipboardPin.imageFromPasteboard() else {
+        guard let pin = ClipboardPin.read() else {
             if let screen = NSScreen.screenUnderMouse ?? NSScreen.main {
                 let point = NSEvent.mouseLocation
                 ocrHUD.show(
@@ -38,10 +38,8 @@ final class CaptureCoordinator {
 
         guard let screen = NSScreen.screenUnderMouse ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let maxWidth = visible.width * 0.8
-        let maxHeight = visible.height * 0.8
-        let scale = min(1, maxWidth / CGFloat(image.width), maxHeight / CGFloat(image.height))
-        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        let image = pin.image
+        let size = pin.displaySize(on: screen)
 
         let mouse = NSEvent.mouseLocation
         var origin = CGPoint(x: mouse.x - size.width / 2, y: mouse.y - size.height / 2)
@@ -74,12 +72,7 @@ final class CaptureCoordinator {
 
         // 先冻结屏幕再铺遮罩：取色和最终裁剪都基于同一张图，也不会把蒙层截进去。
         Task { @MainActor in
-            var images: [CGDirectDisplayID: CGImage] = [:]
-            for screen in NSScreen.screens {
-                if let image = try? await ScreenCapturer.captureScreen(screen) {
-                    images[screen.displayID] = image
-                }
-            }
+            let images = await ScreenCapturer.captureScreens(NSScreen.screens)
             self.isPreparingSelection = false
             guard self.selection == nil else { return }
             self.beginSelection(mode: mode, images: images)
@@ -215,7 +208,7 @@ final class CaptureCoordinator {
     /// 按快捷截图/复制/保存偏好执行：显示浮层、复制到剪贴板、自动保存，可同时发生。
     func deliverCapture(_ image: CGImage, screen: NSScreen, captureRect: CGRect) {
         if Prefs.copyAfterCapture {
-            ImageExporter.copyToPasteboard(image)
+            ImageExporter.copyToPasteboard(image, pointSize: captureRect.size)
         }
         if Prefs.saveAfterCapture {
             autoSave(image, screen: screen, captureRect: captureRect)

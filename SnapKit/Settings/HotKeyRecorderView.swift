@@ -10,7 +10,7 @@ private final class KeyCapView: NSView {
         self.text = text
         self.attributes = [
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor.secondaryLabelColor
+            .foregroundColor: SettingsTheme.secondaryText
         ]
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -75,7 +75,7 @@ private final class KeyPillView: NSView {
 
     func updateColors() {
         layer?.backgroundColor = SettingsTheme.recorderBackground.cgColor
-        layer?.borderColor = SettingsTheme.separator.cgColor
+        layer?.borderColor = SettingsTheme.popupBorder.cgColor
     }
 }
 
@@ -112,6 +112,7 @@ private final class ClearButton: NSButton {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
+        layer?.opacity = isHighlighted ? 0.65 : 1
         layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
     }
 
@@ -143,6 +144,7 @@ private final class ClearButton: NSButton {
 
     private func updateColors() {
         needsDisplay = true
+        layer?.opacity = isHighlighted ? 0.65 : 1
         layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
     }
 }
@@ -164,7 +166,7 @@ private final class RecordingPillView: NSView {
         layer?.shadowOffset = CGSize(width: 0, height: -1)
 
         label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = .secondaryLabelColor
+        label.textColor = SettingsTheme.secondaryText
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -189,12 +191,12 @@ private final class RecordingPillView: NSView {
 
     func setMessage(_ text: String, isError: Bool) {
         label.stringValue = text
-        label.textColor = isError ? .systemOrange : .secondaryLabelColor
+        label.textColor = isError ? .systemOrange : SettingsTheme.secondaryText
     }
 
     private func updateColors() {
         layer?.backgroundColor = SettingsTheme.recorderBackground.cgColor
-        layer?.borderColor = SettingsTheme.separator.cgColor
+        layer?.borderColor = SettingsTheme.popupBorder.cgColor
     }
 }
 
@@ -217,7 +219,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     private let placeholder = PassthroughLabel(labelWithString: "点击设置")
     private let clearButton = ClearButton()
     private let recordingPill = RecordingPillView()
-    private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
+    private let cancelButton = SettingsButton(title: "取消", target: nil, action: nil)
     private let contentStack = NSStackView()
 
     private var isRecording = false
@@ -244,7 +246,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         badgeStack.spacing = 4
 
         placeholder.font = .systemFont(ofSize: 13)
-        placeholder.textColor = .secondaryLabelColor
+        placeholder.textColor = SettingsTheme.secondaryText
         placeholder.translatesAutoresizingMaskIntoConstraints = false
 
         clearButton.target = self
@@ -270,11 +272,6 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         keyClick.delegate = self
         keyPill.addGestureRecognizer(keyClick)
 
-        cancelButton.bezelStyle = .rounded
-        cancelButton.controlSize = .regular
-        cancelButton.font = .systemFont(ofSize: 13)
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        cancelButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
         cancelButton.setContentHuggingPriority(.required, for: .horizontal)

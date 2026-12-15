@@ -223,17 +223,17 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     private func updateMousePassthrough() {
         guard let window, window.isVisible else { return }
-        let screenPoint = NSEvent.mouseLocation
-        let windowPoint = window.convertPoint(fromScreen: screenPoint)
-        let point = canvas.convert(windowPoint, from: nil)
-        updateToolbarVisibility(at: point)
+        let point = canvas.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        updateMousePassthrough(at: point)
+    }
 
-        let imageZone = canvas.imageRect.insetBy(dx: -8, dy: -8)
-        let toolbarZone = toolbar.frame.insetBy(dx: -8, dy: -8)
+    func updateMousePassthrough(at point: CGPoint) {
+        guard let window else { return }
+        updateToolbarVisibility(at: point)
         let textFieldZone = textField?.frame.insetBy(dx: -4, dy: -4)
         let interactive = canvas.isMouseDown
-            || imageZone.contains(point)
-            || toolbarZone.contains(point)
+            || canvas.imageRect.contains(point)
+            || (!toolbar.isHidden && toolbar.frame.contains(point))
             || (textFieldZone?.contains(point) ?? false)
         let shouldIgnore = !interactive
         if window.ignoresMouseEvents != shouldIgnore {
@@ -657,11 +657,15 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     }
 
     private func updateToolbarVisibility(at point: CGPoint) {
-        // 截图区域和工具条都算“截图界面”内；从一个移到另一个时不会闪掉。
-        let imageHotZone = canvas.imageRect.insetBy(dx: -8, dy: -8)
-        let toolbarHotZone = toolbar.frame.insetBy(dx: -8, dy: -8)
-        setToolbarVisible(imageHotZone.contains(point) || toolbarHotZone.contains(point))
+        // 只有图片能唤出工具条。显示后允许穿过 12pt 间隙，但不拦截间隙里的点击。
+        let image = canvas.imageRect
+        let bar = toolbar.frame
+        let bridge = image.insetBy(dx: 0, dy: -12).intersection(bar.insetBy(dx: 0, dy: -12))
+        let keepVisible = !toolbar.isHidden && (bar.contains(point) || bridge.contains(point))
+        setToolbarVisible(image.contains(point) || keepVisible)
     }
+
+    var toolbarForDiagnostics: NSView { toolbar }
 
     private func setToolbarVisible(_ visible: Bool) {
         let shouldShow = visible || textField != nil
@@ -1126,7 +1130,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             NSSound.beep()
             return
         }
-        ImageExporter.copyToPasteboard(final)
+        ImageExporter.copyToPasteboard(final, pointSize: capturePointSize)
         close()
     }
 

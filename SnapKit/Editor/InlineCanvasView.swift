@@ -451,8 +451,17 @@ final class InlineCanvasView: NSView {
 
         if tool == .select {
             guard let start = moveStartPoint, let startRect = moveStartRect else { return }
-            let moved = startRect.offsetBy(dx: point.x - start.x, dy: point.y - start.y)
-            imageRect = clampedImageRect(moved)
+            // 拖动锚点始终相对图片。跨屏只迁移当前窗口，不为整片桌面分配画布。
+            var cursor = point
+            if let window, window is InlineEditorWindow {
+                let global = window.convertPoint(toScreen: event.locationInWindow)
+                if !window.frame.contains(global),
+                   let target = NSScreen.screens.first(where: { $0.frame.contains(global) }) {
+                    window.setFrame(target.frame, display: false)
+                    cursor = convert(window.convertPoint(fromScreen: global), from: nil)
+                }
+            }
+            imageRect = clampedImageRect(startRect.offsetBy(dx: cursor.x - start.x, dy: cursor.y - start.y))
             return
         }
 
@@ -1194,7 +1203,7 @@ final class InlineCanvasView: NSView {
 
     private func clampedImageRect(_ rect: CGRect) -> CGRect {
         // 允许拖到边缘外，但至少留 80pt 在屏幕内，避免整张截图丢失。
-        let visible: CGFloat = 80
+        let visible = min(80, rect.width, rect.height)
         var result = rect
         result.origin.x = min(max(result.minX, visible - result.width), bounds.width - visible)
         result.origin.y = min(max(result.minY, visible - result.height), bounds.height - visible)
