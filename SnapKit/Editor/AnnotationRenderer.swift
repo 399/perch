@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import CoreImage
 
 enum AnnotationRenderer {
     /// `scale` 用于把图像像素尺寸映射到当前绘图上下文（画布预览时 < 1，导出时为 1）。
@@ -221,6 +222,8 @@ enum AnnotationRenderer {
         return fontPointSize * annotation.textOutlineRatio
     }
 
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
     private static func drawMosaic(
         _ annotation: Annotation,
         in ctx: CGContext,
@@ -243,9 +246,27 @@ enum AnnotationRenderer {
         ).integral
         guard let cropped = source.cropping(to: cropRect) else { return }
 
-        let block = max(6, 12 * scale)
-        let smallWidth = max(1, Int((clipped.width / block).rounded()))
-        let smallHeight = max(1, Int((clipped.height / block).rounded()))
+        let density = min(max(annotation.mosaicDensity, 0.05), 1)
+        switch annotation.mosaicStyle {
+        case .mosaic:
+            drawPixelated(cropped, in: ctx, rect: clipped, density: density)
+        case .gaussian:
+            guard drawGaussian(cropped, in: ctx, rect: clipped, density: density) else {
+                drawPixelated(cropped, in: ctx, rect: clipped, density: density)
+                return
+            }
+        }
+    }
+
+    private static func drawPixelated(
+        _ cropped: CGImage,
+        in ctx: CGContext,
+        rect: CGRect,
+        density: CGFloat
+    ) {
+        let block = max(3, 6 + density * 30)
+        let smallWidth = max(1, Int((rect.width / block).rounded()))
+        let smallHeight = max(1, Int((rect.height / block).rounded()))
 
         guard let smallCtx = CGContext(
             data: nil,
@@ -262,9 +283,30 @@ enum AnnotationRenderer {
         guard let smallImage = smallCtx.makeImage() else { return }
 
         ctx.saveGState()
-        ctx.clip(to: clipped)
+        ctx.clip(to: rect)
         ctx.interpolationQuality = .none
-        ctx.draw(smallImage, in: clipped)
+        ctx.draw(smallImage, in: rect)
         ctx.restoreGState()
+    }
+
+    private static func drawGaussian(
+        _ cropped: CGImage,
+        in ctx: CGContext,
+        rect: CGRect,
+        density: CGFloat
+    ) -> Bool {
+        let input = CIImage(cgImage: cropped).clampedToExtent()
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return false }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(3 + density * 26, forKey: kCIInputRadiusKey)
+        let extent = CGRect(origin: .zero, size: CGSize(width: cropped.width, height: cropped.height))
+        guard let output = filter.outputImage?.cropped(to: extent),
+              let blurred = ciContext.createCGImage(output, from: extent) else { return false }
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        ctx.draw(blurred, in: rect)
+        ctx.restoreGState()
+        return true
     }
 }

@@ -1,5 +1,17 @@
 import AppKit
 
+enum MosaicStyle: String, CaseIterable {
+    case mosaic
+    case gaussian
+
+    var title: String {
+        switch self {
+        case .mosaic: return "马赛克"
+        case .gaussian: return "高斯模糊"
+        }
+    }
+}
+
 enum AnnotationTool: String, CaseIterable {
     case select
     case rectangle
@@ -22,6 +34,21 @@ enum AnnotationTool: String, CaseIterable {
         case .highlighter: return "马克笔"
         case .text: return "文字"
         case .mosaic: return "马赛克"
+        }
+    }
+
+    /// 工具条图标（Tabler Icons，MIT）；更换图标只改这里的映射。
+    var tablerIcon: TablerIcon {
+        switch self {
+        case .select: return .select
+        case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
+        case .line: return .line
+        case .arrow: return .arrow
+        case .pen: return .pen
+        case .highlighter: return .highlighter
+        case .text: return .text
+        case .mosaic: return .mosaic
         }
     }
 
@@ -56,6 +83,9 @@ struct Annotation {
     var textBackgroundFill: Bool = false
     /// 文字旋转弧度（顺时针为正）；其他图形暂不使用。
     var rotation: CGFloat = 0
+    /// 马赛克/模糊模式与密度（0...1，越大越密/越模糊）。
+    var mosaicStyle: MosaicStyle = .mosaic
+    var mosaicDensity: CGFloat = 0.4
 
     var rect: CGRect {
         CGRect(

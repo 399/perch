@@ -66,6 +66,7 @@ final class InlineCanvasView: NSView {
                 window?.invalidateCursorRects(for: self)
                 widthEditSession = false
                 widthEditToken = UUID()
+                syncSelectedDefaults()
             }
             onSelectionChange?(selectedIndex)
         }
@@ -80,6 +81,9 @@ final class InlineCanvasView: NSView {
     var textBackgroundFill = false
     /// 新建文字的默认字号（图像像素）；选中文字时同步该字号，可直接在工具条改。
     var textFontSize: CGFloat = 24
+    /// 新建马赛克的默认模式和密度。
+    var mosaicStyle: MosaicStyle = .mosaic
+    var mosaicDensity: CGFloat = 0.4
     /// 文字输入期间暂停悬停高亮。
     var isEditingText = false {
         didSet {
@@ -93,6 +97,8 @@ final class InlineCanvasView: NSView {
     var onCancel: (() -> Void)?
     var onTab: (() -> Void)?
     var onLineWidthChange: ((CGFloat) -> Void)?
+    var onTextSizeChange: ((CGFloat) -> Void)?
+    var onMosaicSettingsChange: ((MosaicStyle, CGFloat) -> Void)?
     var onImageRectChange: (() -> Void)?
     var onSelectionChange: ((Int?) -> Void)?
     var onEditBegin: (() -> Void)?
@@ -359,6 +365,8 @@ final class InlineCanvasView: NSView {
         var annotation = Annotation(tool: tool, start: imagePoint, end: imagePoint)
         annotation.color = color
         annotation.lineWidth = lineWidth
+        annotation.mosaicStyle = mosaicStyle
+        annotation.mosaicDensity = mosaicDensity
         annotation.points = [imagePoint]
         draft = annotation
         needsDisplay = true
@@ -371,9 +379,17 @@ final class InlineCanvasView: NSView {
         modifiers: NSEvent.ModifierFlags
     ) {
         selectedIndex = index
-        // 选中已有标注时，滚轮/滑杆从该标注自己的线宽继续调整。
+        // 选中已有标注时，滚轮/滑杆从该标注自己的参数继续调整。
         lineWidth = annotations[index].lineWidth
         onLineWidthChange?(lineWidth)
+        if annotations[index].tool == .text {
+            textFontSize = annotations[index].fontSize
+            onTextSizeChange?(textFontSize)
+        } else if annotations[index].tool == .mosaic {
+            mosaicStyle = annotations[index].mosaicStyle
+            mosaicDensity = annotations[index].mosaicDensity
+            onMosaicSettingsChange?(mosaicStyle, mosaicDensity)
+        }
         editIndex = index
         editStartPoint = imagePoint
         editOriginal = annotations[index]
@@ -970,13 +986,11 @@ final class InlineCanvasView: NSView {
             super.scrollWheel(with: event)
             return
         }
-
-        // 选中标注时滚轮只调该标注的线宽；没有选中时才是缩放截图。
-        // ⌥ + 滚轮在未选中状态下保留调线宽。
-        if selectedIndex != nil || event.modifierFlags.contains(.option) {
-            let step: CGFloat = event.hasPreciseScrollingDeltas ? 0.25 : 1
-            let delta = event.scrollingDeltaY > 0 ? step : -step
-            adjustLineWidth(by: delta)
+        if handleParameterScroll(
+            deltaY: event.scrollingDeltaY,
+            precise: event.hasPreciseScrollingDeltas,
+            optionHeld: event.modifierFlags.contains(.option)
+        ) {
             return
         }
 
@@ -989,32 +1003,103 @@ final class InlineCanvasView: NSView {
         zoom(by: factor, around: point)
     }
 
+    /// 滚轮参数分派：选中文字调字号，选中马赛克调密度，其他标注调线宽，⌥ 调默认线宽。
+    /// 返回 true 表示已消费这次滚动，不再缩放截图。
+    @discardableResult
+    func handleParameterScroll(deltaY: CGFloat, precise: Bool, optionHeld: Bool = false) -> Bool {
+        guard deltaY != 0 else { return false }
+        let step: CGFloat = precise ? 0.25 : 1
+        let direction: CGFloat = deltaY > 0 ? 1 : -1
+        if let selected = selectedIndex.flatMap({ annotations.indices.contains($0) ? annotations[$0] : nil }) {
+            switch selected.tool {
+            case .text:
+                adjustTextSize(by: direction * (precise ? 0.8 : 2))
+            case .mosaic:
+                adjustMosaicDensity(by: direction * (precise ? 0.02 : 0.06))
+            default:
+                adjustLineWidth(by: direction * step)
+            }
+            return true
+        }
+        if optionHeld {
+            adjustLineWidth(by: direction * step)
+            return true
+        }
+        return false
+    }
+
+    private func beginWheelParameterEdit() {
+        if !widthEditSession {
+            onEditBegin?()
+            widthEditSession = true
+        }
+        let token = UUID()
+        widthEditToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.widthEditToken == token else { return }
+            self.widthEditSession = false
+        }
+    }
+
     private func adjustLineWidth(by delta: CGFloat) {
         let selected = selectedIndex.flatMap { annotations.indices.contains($0) ? annotations[$0] : nil }
         let current = selected?.lineWidth ?? lineWidth
         let next = min(max(1, current + delta), 16)
         guard abs(next - current) > 0.01 else { return }
 
-        // 一次滚轮手势只记录一个撤销点，避免每个事件都塞一条撤销。
-        if selected != nil, !widthEditSession {
-            onEditBegin?()
-            widthEditSession = true
-        }
-        if selected != nil {
-            let token = UUID()
-            widthEditToken = token
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                guard let self, self.widthEditToken == token else { return }
-                self.widthEditSession = false
-            }
-        }
-
+        if selected != nil { beginWheelParameterEdit() }
         lineWidth = next
         onLineWidthChange?(next)
 
         if let selectedIndex, annotations.indices.contains(selectedIndex) {
             annotations[selectedIndex].lineWidth = next
             onAnnotationsChanged?(annotations)
+        }
+    }
+
+    private func adjustTextSize(by delta: CGFloat) {
+        guard let index = selectedIndex,
+              annotations.indices.contains(index),
+              annotations[index].tool == .text else { return }
+        let current = annotations[index].fontSize
+        let next = min(max(6, current + delta), 600)
+        guard abs(next - current) > 0.001 else { return }
+        beginWheelParameterEdit()
+        annotations[index].fontSize = next
+        textFontSize = next
+        onTextSizeChange?(next)
+        onAnnotationsChanged?(annotations)
+        needsDisplay = true
+    }
+
+    private func adjustMosaicDensity(by delta: CGFloat) {
+        guard let index = selectedIndex,
+              annotations.indices.contains(index),
+              annotations[index].tool == .mosaic else { return }
+        let current = annotations[index].mosaicDensity
+        let next = min(max(0.05, current + delta), 1)
+        guard abs(next - current) > 0.001 else { return }
+        beginWheelParameterEdit()
+        annotations[index].mosaicDensity = next
+        mosaicDensity = next
+        onMosaicSettingsChange?(annotations[index].mosaicStyle, next)
+        onAnnotationsChanged?(annotations)
+        needsDisplay = true
+    }
+
+    private func syncSelectedDefaults() {
+        guard let index = selectedIndex, annotations.indices.contains(index) else { return }
+        let annotation = annotations[index]
+        lineWidth = annotation.lineWidth
+        if annotation.tool == .text {
+            textFontSize = annotation.fontSize
+            textOutlineRatio = annotation.textOutlineRatio
+            textBackgroundFill = annotation.textBackgroundFill
+            onTextSizeChange?(textFontSize)
+        } else if annotation.tool == .mosaic {
+            mosaicStyle = annotation.mosaicStyle
+            mosaicDensity = annotation.mosaicDensity
+            onMosaicSettingsChange?(mosaicStyle, mosaicDensity)
         }
     }
 
@@ -1059,6 +1144,14 @@ final class InlineCanvasView: NSView {
     /// 开发期交互测试入口：等价于选中标注后滚动一次滚轮。
     func adjustLineWidthForSnapshot(by delta: CGFloat) {
         adjustLineWidth(by: delta)
+    }
+
+    func adjustTextSizeForSnapshot(by delta: CGFloat) {
+        adjustTextSize(by: delta)
+    }
+
+    func adjustMosaicDensityForSnapshot(by delta: CGFloat) {
+        adjustMosaicDensity(by: delta)
     }
 
     private func showZoomStatus(_ percent: Int) {

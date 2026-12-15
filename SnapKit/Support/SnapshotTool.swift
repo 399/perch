@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// 开发期 UI 快照：不依赖屏幕录制权限，直接把窗口内容渲染成 PNG。
 @MainActor
@@ -10,6 +11,15 @@ enum SnapshotTool {
         CommandLine.arguments.contains("--snapshot-annotation") ||
         CommandLine.arguments.contains("--snapshot-text-style") ||
         CommandLine.arguments.contains("--snapshot-text-input") ||
+        CommandLine.arguments.contains("--snapshot-toolbar") ||
+        CommandLine.arguments.contains("--snapshot-mosaic") ||
+        CommandLine.arguments.contains("--icon-test") ||
+        CommandLine.arguments.contains("--snapshot-inline") ||
+        CommandLine.arguments.contains("--shortcut-recorder-test") ||
+        CommandLine.arguments.contains("--snapshot-shortcuts-recording") ||
+        CommandLine.arguments.contains("--snapshot-shortcuts-status") ||
+        CommandLine.arguments.contains("--snapshot-settings") ||
+        CommandLine.arguments.contains("--settings-test") ||
         CommandLine.arguments.contains("--editor-persistence-test") ||
         CommandLine.arguments.contains("--annotation-test") ||
         CommandLine.arguments.contains("--pin-window-test") ||
@@ -30,6 +40,38 @@ enum SnapshotTool {
         }
         if CommandLine.arguments.contains("--snapshot-text-style") {
             snapshotTextStyles()
+            return
+        }
+        if CommandLine.arguments.contains("--icon-test") {
+            iconTest()
+            return
+        }
+        if CommandLine.arguments.contains("--snapshot-mosaic") {
+            snapshotMosaicStyles()
+            return
+        }
+        if CommandLine.arguments.contains("--settings-test") {
+            settingsTest()
+            return
+        }
+        if CommandLine.arguments.contains("--shortcut-recorder-test") {
+            shortcutRecorderTest()
+            return
+        }
+        if CommandLine.arguments.contains("--snapshot-shortcuts-recording") {
+            snapshotShortcutRecording()
+            return
+        }
+        if CommandLine.arguments.contains("--snapshot-shortcuts-status") {
+            snapshotShortcutStatus()
+            return
+        }
+        if CommandLine.arguments.contains("--snapshot-settings") {
+            snapshotSettings()
+            return
+        }
+        if CommandLine.arguments.contains("--snapshot-toolbar") {
+            snapshotToolbarStates()
             return
         }
         if CommandLine.arguments.contains("--snapshot-text-input") {
@@ -506,6 +548,107 @@ enum SnapshotTool {
                     print("step8 field missing")
                     ok = false
                 }
+
+                // 第二行参数必须跟着当前工具/选中标注走，不能常驻。
+                controller.setToolForSnapshot(.select)
+                let selectGroups = controller.visibleOptionGroups()
+                controller.setToolForSnapshot(.rectangle)
+                let rectGroups = controller.visibleOptionGroups()
+                controller.setToolForSnapshot(.text)
+                let textGroups = controller.visibleOptionGroups()
+                controller.setToolForSnapshot(.mosaic)
+                let mosaicGroups = controller.visibleOptionGroups()
+                print("step10 select=\(selectGroups) rect=\(rectGroups)")
+                print("step10 text=\(textGroups) mosaic=\(mosaicGroups)")
+                ok = ok && !selectGroups.row
+                ok = ok && rectGroups.row && rectGroups.width && rectGroups.color
+                ok = ok && !rectGroups.font && !rectGroups.mosaic
+                ok = ok && textGroups.row && textGroups.font && textGroups.color
+                ok = ok && textGroups.textStyle && !textGroups.width && !textGroups.mosaic
+                ok = ok && mosaicGroups.row && mosaicGroups.mosaic
+                ok = ok && !mosaicGroups.width && !mosaicGroups.color && !mosaicGroups.font
+                let icons = controller.toolButtonIcons()
+                print("step10 icons=\(icons.map { "\($0.0):\($0.1 ? "ok" : "bad")" }.joined(separator: ","))")
+                ok = ok && icons.count == 9 && icons.allSatisfy { $0.1 }
+                ok = ok && icons.map(\.0) == ["pointer-2", "square", "circle", "slash", "arrow-up-right", "pencil", "highlight", "letter-a", "grain"]
+                controller.setToolForSnapshot(.select)
+                let collapsedHeight = controller.toolbarSizeForDiagnostics().height
+                controller.setToolForSnapshot(.mosaic)
+                let expandedHeight = controller.toolbarSizeForDiagnostics().height
+                print("step10 toolbar collapsed=\(collapsedHeight) expanded=\(expandedHeight) rows=\(controller.toolbarRowHeights())")
+                ok = ok && collapsedHeight >= 50 && collapsedHeight <= 56
+                controller.setToolForSnapshot(.rectangle)
+                let rectHeight = controller.toolbarSizeForDiagnostics().height
+                controller.setToolForSnapshot(.text)
+                let textHeight = controller.toolbarSizeForDiagnostics().height
+                print("step10 heights select=\(collapsedHeight) rect=\(rectHeight) text=\(textHeight) mosaic=\(expandedHeight)")
+                ok = ok && expandedHeight > collapsedHeight + 10
+                ok = ok && abs(rectHeight - expandedHeight) < 0.5 && abs(textHeight - expandedHeight) < 0.5
+
+                // 图标配色：默认全黑，只有关闭红色、撤销/重做按可用性黑/灰。
+                var tints = controller.toolbarIconTints()
+                var history = controller.historyAvailability()
+                print("step13 tints=\(tints) available=\(history)")
+                ok = ok && tints["close"] == "red" && tints["ocr"] == "label"
+                for index in 0..<9 { ok = ok && tints["tool\(index)"] == "label" }
+                ok = ok && tints["undo"] == (history.undo ? "label" : "tertiary")
+                ok = ok && tints["redo"] == (history.redo ? "label" : "tertiary")
+                controller.undoForDiagnostics()
+                tints = controller.toolbarIconTints()
+                history = controller.historyAvailability()
+                print("step13 afterUndo tints=\(tints) available=\(history)")
+                ok = ok && tints["undo"] == (history.undo ? "label" : "tertiary")
+                ok = ok && tints["redo"] == (history.redo ? "label" : "tertiary")
+                ok = ok && history.redo
+
+                // 选中文字滚轮改字号、选中马赛克滚轮改密度，都不应缩放视图。
+                canvas.tool = .text
+                let textPoint2 = canvas.viewPoint(forImagePoint: CGPoint(x: 260, y: 260))
+                if let down = mouse(.leftMouseDown, textPoint2, [], controller.window!) { canvas.mouseDown(with: down) }
+                if let up = mouse(.leftMouseUp, textPoint2, [], controller.window!) { canvas.mouseUp(with: up) }
+                if let action = canvas.subviews.compactMap({ $0 as? NSTextField }).first?.action,
+                   let field = canvas.subviews.compactMap({ $0 as? NSTextField }).first {
+                    field.stringValue = "滚轮字号"
+                    NSApp.sendAction(action, to: field.target, from: field)
+                }
+                if let textIdx = canvas.annotations.indices.last(where: { canvas.annotations[$0].tool == .text }) {
+                    canvas.selectedIndex = textIdx
+                    let zoomBefore = canvas.imageRect.width
+                    let sizeBefore = canvas.annotations[textIdx].fontSize
+                    let consumed = canvas.handleParameterScroll(deltaY: 3, precise: false)
+                    let sizeAfter = canvas.annotations[textIdx].fontSize
+                    let zoomAfter = canvas.imageRect.width
+                    print("step11 textWheel consumed=\(consumed) size=\(sizeBefore)->\(sizeAfter) zoomStayed=\(abs(zoomAfter - zoomBefore) < 0.01)")
+                    ok = ok && consumed && sizeAfter > sizeBefore && abs(zoomAfter - zoomBefore) < 0.01
+                } else {
+                    print("step11 text wheel: no text annotation")
+                    ok = false
+                }
+
+                canvas.tool = .mosaic
+                let m1 = canvas.viewPoint(forImagePoint: CGPoint(x: 470, y: 60))
+                let m2 = canvas.viewPoint(forImagePoint: CGPoint(x: 610, y: 170))
+                if let down = mouse(.leftMouseDown, m1, [], controller.window!) { canvas.mouseDown(with: down) }
+                if let drag = mouse(.leftMouseDragged, m2, [], controller.window!) { canvas.mouseDragged(with: drag) }
+                if let up = mouse(.leftMouseUp, m2, [], controller.window!) { canvas.mouseUp(with: up) }
+                if let mosaicIdx = canvas.annotations.indices.last(where: { canvas.annotations[$0].tool == .mosaic }) {
+                    canvas.selectedIndex = mosaicIdx
+                    controller.setMosaicStyleForSnapshot(.mosaic)
+                    let zoomBefore = canvas.imageRect.width
+                    let densityBefore = canvas.annotations[mosaicIdx].mosaicDensity
+                    let consumed = canvas.handleParameterScroll(deltaY: 2, precise: false)
+                    let densityAfter = canvas.annotations[mosaicIdx].mosaicDensity
+                    let zoomAfter = canvas.imageRect.width
+                    controller.setMosaicStyleForSnapshot(.gaussian)
+                    let styleAfter = canvas.annotations[mosaicIdx].mosaicStyle
+                    print("step12 mosaicWheel consumed=\(consumed) density=\(densityBefore)->\(densityAfter) style=\(styleAfter.rawValue) zoomStayed=\(abs(zoomAfter - zoomBefore) < 0.01)")
+                    ok = ok && consumed && densityAfter > densityBefore
+                    ok = ok && styleAfter == .gaussian
+                    ok = ok && abs(zoomAfter - zoomBefore) < 0.01
+                } else {
+                    print("step12 mosaic wheel: no mosaic annotation")
+                    ok = false
+                }
             } else {
                 ok = false
             }
@@ -602,17 +745,23 @@ enum SnapshotTool {
             width: CGFloat(image.width),
             height: CGFloat(image.height)
         )
-        let old = Prefs.fastCapture
+        let oldShow = Prefs.showAfterCapture
+        let oldCopy = Prefs.copyAfterCapture
+        let oldSave = Prefs.saveAfterCapture
 
         let coordinator = CaptureCoordinator()
         NSPasteboard.general.clearContents()
-        Prefs.fastCapture = true
+        Prefs.showAfterCapture = false
+        Prefs.copyAfterCapture = true
+        Prefs.saveAfterCapture = false
         coordinator.deliverCapture(image, screen: screen, captureRect: rect)
 
         let png = NSPasteboard.general.data(forType: .png)
         let ok = png != nil && coordinator.editorCount == 0
-        Prefs.fastCapture = old
-        print("FAST CAPTURE TEST: \(ok ? "OK" : "FAIL") clipboard=\(png?.count ?? 0) editors=\(coordinator.editorCount) restored=\(old)")
+        Prefs.showAfterCapture = oldShow
+        Prefs.copyAfterCapture = oldCopy
+        Prefs.saveAfterCapture = oldSave
+        print("FAST CAPTURE TEST: \(ok ? "OK" : "FAIL") clipboard=\(png?.count ?? 0) editors=\(coordinator.editorCount) restored=\(oldShow)/\(oldCopy)/\(oldSave)")
         exit(ok ? 0 : 1)
     }
 
@@ -689,6 +838,658 @@ enum SnapshotTool {
         }
     }
 
+
+    /// 马赛克/高斯模糊渲染对比：三种密度并排，并输出区域内的边缘能量，
+    /// 用数值确认像素化确实变块、模糊确实变糊，而不是原图照搬。
+    /// 马赛克/高斯模糊渲染对比：同一块细密纹理分别做轻/重马赛克与轻/重高斯模糊，
+    /// 记录区域内的相邻像素跳变率和平均梯度，用数值确认“像素化变块、模糊变糊”。
+    private static func snapshotMosaicStyles() {
+        let base = mosaicTestImage()
+        let w = CGFloat(base.width)
+        let h = CGFloat(base.height)
+        let cellW = w / 2
+        let cellH = h / 2
+        let styles: [(MosaicStyle, CGFloat)] = [
+            (.mosaic, 0.2), (.mosaic, 0.7),
+            (.gaussian, 0.2), (.gaussian, 0.7)
+        ]
+        var annotations: [Annotation] = []
+        var variants: [(String, Annotation)] = []
+        for (index, item) in styles.enumerated() {
+            let column = CGFloat(index % 2)
+            let rowFromTop = CGFloat(index / 2)
+            // 图像坐标原点在左下。
+            let rect = CGRect(
+                x: column * cellW + 10,
+                y: h - (rowFromTop + 1) * cellH + 10,
+                width: cellW - 20,
+                height: cellH - 20
+            )
+            var annotation = Annotation(
+                tool: .mosaic,
+                start: CGPoint(x: rect.minX, y: rect.minY),
+                end: CGPoint(x: rect.maxX, y: rect.maxY)
+            )
+            annotation.mosaicStyle = item.0
+            annotation.mosaicDensity = item.1
+            annotations.append(annotation)
+            variants.append(("\(item.0 == .mosaic ? "mosaic" : "gaussian")\(item.1)", annotation))
+        }
+        guard let rendered = ImageExporter.render(image: base, annotations: annotations) else {
+            print("MOSAIC SNAPSHOT: FAIL render")
+            exit(1)
+        }
+        writePNG(rendered, to: "/tmp/snapkit-mosaic-styles.png")
+
+        struct RegionStats {
+            var jump: Double
+            var mean: Double
+            var colors: Int
+        }
+
+        func stats(_ region: CGRect) -> RegionStats {
+            // CGImage.cropping 以左上为原点，这里把图像坐标翻过去。
+            let flipped = CGRect(
+                x: region.minX,
+                y: CGFloat(rendered.height) - region.maxY,
+                width: region.width,
+                height: region.height
+            )
+            guard let crop = rendered.cropping(to: flipped.integral) else {
+                return RegionStats(jump: 0, mean: 0, colors: 0)
+            }
+            let width = crop.width
+            let height = crop.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            pixels.withUnsafeMutableBytes { buffer in
+                guard let ctx = CGContext(
+                    data: buffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else { return }
+                ctx.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            var jump = 0.0
+            var total = 0.0
+            var count = 0.0
+            var unique = Set<Int>()
+            for row in 0..<height {
+                for column in 0..<width {
+                    let index = (row * width + column) * 4
+                    unique.insert(Int(pixels[index]) << 16 | Int(pixels[index + 1]) << 8 | Int(pixels[index + 2]))
+                    guard column + 1 < width else { continue }
+                    let next = index + 4
+                    let diff = (abs(Int(pixels[index]) - Int(pixels[next]))
+                        + abs(Int(pixels[index + 1]) - Int(pixels[next + 1]))
+                        + abs(Int(pixels[index + 2]) - Int(pixels[next + 2]))) / 3
+                    if diff >= 25 { jump += 1 }
+                    total += Double(diff)
+                    count += 1
+                }
+            }
+            return RegionStats(
+                jump: count > 0 ? jump / count : 0,
+                mean: count > 0 ? total / count : 0,
+                colors: unique.count
+            )
+        }
+
+        var ok = true
+        var measured: [String: RegionStats] = [:]
+        for (name, annotation) in variants {
+            let value = stats(annotation.rect.insetBy(dx: 8, dy: 8))
+            measured[name] = value
+            print("mosaic variant \(name) jump=\(String(format: "%.3f", value.jump)) mean=\(String(format: "%.2f", value.mean)) colors=\(value.colors)")
+        }
+        let empty = RegionStats(jump: 0, mean: 0, colors: 0)
+        let mosaicLight = measured["mosaic0.2"] ?? empty
+        let mosaicDense = measured["mosaic0.7"] ?? empty
+        let gaussianLight = measured["gaussian0.2"] ?? empty
+        let gaussianDense = measured["gaussian0.7"] ?? empty
+        // 像素化：块边缘保留硬跳变，密度越高块越大，跳变越稀；
+        // 高斯模糊：任何密度都不该有硬跳变，且密度越高平均梯度越低。
+        ok = ok && mosaicLight.jump > 0.01
+        ok = ok && mosaicDense.jump < mosaicLight.jump
+        ok = ok && mosaicDense.mean < mosaicLight.mean
+        ok = ok && gaussianLight.jump < 0.005 && gaussianDense.jump < 0.005
+        ok = ok && gaussianDense.mean < gaussianLight.mean
+        print("MOSAIC SNAPSHOT: \(ok ? "OK" : "FAIL")")
+        exit(ok ? 0 : 1)
+    }
+
+    /// 图标自检：全部来自 Tabler，必须能解码成模板图、矢栅化后有合理墨迹覆盖，
+    /// 并把整套图标排成一张对照图，方便肉眼复核。
+    private static func iconTest() {
+        let pointSize: CGFloat = 18
+        let scale: CGFloat = 2
+        let side = Int(pointSize * scale)
+        var ok = true
+        var report: [String] = []
+
+        for icon in TablerIcon.allCases {
+            guard let image = icon.image(pointSize: pointSize) else {
+                print("icon \(icon.rawValue) FAIL decode")
+                ok = false
+                continue
+            }
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: side,
+                pixelsHigh: side,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: side * 4,
+                bitsPerPixel: 32
+            )
+            guard let rep,
+                  let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+                ok = false
+                continue
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            NSColor.clear.setFill()
+            NSRect(x: 0, y: 0, width: side, height: side).fill()
+            image.draw(
+                in: NSRect(x: 0, y: 0, width: pointSize, height: pointSize),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1
+            )
+            NSGraphicsContext.restoreGraphicsState()
+
+            var inked = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.25 {
+                        inked += 1
+                    }
+                }
+            }
+            let coverage = Double(inked) / Double(side * side)
+            let template = image.isTemplate
+            report.append("\(icon.rawValue)=\(String(format: "%.2f", coverage))")
+            if !template || coverage < 0.02 || coverage > 0.45 {
+                print("icon \(icon.rawValue) bad template=\(template) coverage=\(String(format: "%.2f", coverage))")
+                ok = false
+            }
+        }
+        print("icons \(report.joined(separator: " "))")
+
+        // 对照图：每个图标画在 34pt 格子里，下面标注名字。
+        let columns = 5
+        let cell: CGFloat = 54
+        let rows = Int(ceil(Double(TablerIcon.allCases.count) / Double(columns)))
+        let sheet = NSImage(size: NSSize(width: cell * CGFloat(columns), height: cell * CGFloat(rows)))
+        sheet.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: sheet.size).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 7),
+            .foregroundColor: NSColor.black
+        ]
+        for (index, icon) in TablerIcon.allCases.enumerated() {
+            let column = CGFloat(index % columns)
+            let row = CGFloat(index / columns)
+            let x = column * cell
+            let y = sheet.size.height - (row + 1) * cell
+            if let image = icon.image(pointSize: 24) {
+                image.draw(in: NSRect(x: x + 15, y: y + 18, width: 24, height: 24))
+            }
+            (icon.rawValue as NSString).draw(
+                at: NSPoint(x: x + 3, y: y + 4),
+                withAttributes: attributes
+            )
+        }
+        sheet.unlockFocus()
+        if let cg = sheet.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            writePNG(cg, to: "/tmp/snapkit-icons.png")
+        }
+        print("ICON TEST: \(ok ? "OK" : "FAIL")")
+        exit(ok ? 0 : 1)
+    }
+
+    /// 细密棋盘 + 文字，专用于验证马赛克/模糊对细节的破坏程度。
+    private static func mosaicTestImage() -> CGImage {
+        let size = NSSize(width: 320, height: 240)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let cell: CGFloat = 4
+        for row in 0..<Int(size.height / cell) {
+            for column in 0..<Int(size.width / cell) {
+                if (row + column) % 2 == 0 {
+                    NSColor(calibratedRed: 0.1, green: 0.25, blue: 0.7, alpha: 1).setFill()
+                    NSRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell).fill()
+                }
+            }
+        }
+        NSColor.systemOrange.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 40, y: 40, width: 90, height: 70)).fill()
+        "SNAP 收 42".draw(
+            at: NSPoint(x: 30, y: 150),
+            withAttributes: [
+                .font: NSFont.systemFont(ofSize: 26, weight: .bold),
+                .foregroundColor: NSColor.black
+            ]
+        )
+        image.unlockFocus()
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    }
+
+    private static func settingsTest() {
+        var ok = true
+        let oldFormat = Prefs.saveFormat
+        let oldRetina = Prefs.retinaDownscale
+        let oldShow = Prefs.showAfterCapture
+        let oldCopy = Prefs.copyAfterCapture
+        let oldSaveAfter = Prefs.saveAfterCapture
+        let oldDirectory = Prefs.saveDirectory
+        let oldCancel = Prefs.cancelOnAppSwitch
+        let oldWindowHotKey = Prefs.windowHotKey
+        func restore() {
+            Prefs.saveFormat = oldFormat
+            Prefs.retinaDownscale = oldRetina
+            Prefs.showAfterCapture = oldShow
+            Prefs.copyAfterCapture = oldCopy
+            Prefs.saveAfterCapture = oldSaveAfter
+            Prefs.saveDirectory = oldDirectory
+            Prefs.cancelOnAppSwitch = oldCancel
+            Prefs.windowHotKey = oldWindowHotKey
+        }
+
+        let controller = SettingsWindowController()
+        controller.showWindow(nil)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        Prefs.saveFormat = .jpeg
+        Prefs.retinaDownscale = true
+        Prefs.showAfterCapture = true
+        Prefs.copyAfterCapture = true
+        Prefs.saveAfterCapture = false
+        controller.refreshForDiagnostics()
+        let state = controller.stateForDiagnostics()
+        print("settings state=\(state)")
+        ok = ok && state["tab"] as? Int == 0
+        ok = ok && state["format"] as? Int == 1
+        ok = ok && state["retina"] as? Bool == true
+        ok = ok && state["show"] as? Bool == true
+        ok = ok && state["copy"] as? Bool == true
+        ok = ok && state["save"] as? Bool == false
+        ok = ok && state["dock"] as? Bool == Prefs.showDockIcon
+        ok = ok && state["cancelOnSwitch"] as? Bool == Prefs.cancelOnAppSwitch
+        ok = ok && (state["switchWidth"] as? CGFloat) == 42
+        ok = ok && (state["switchHeight"] as? CGFloat) == 24
+        ok = ok && (state["launchWidth"] as? CGFloat) == 42
+        ok = ok && (state["launchHeight"] as? CGFloat) == 24
+        ok = ok && (state["windowWidth"] as? CGFloat) == 530
+
+        // 真正检查控件命中与 action 链路，而不是只看偏好值。
+        let interaction = controller.interactionDiagnostics()
+        print("settings interaction=\(interaction)")
+        ok = ok && interaction.values.allSatisfy { $0 }
+
+        let beforeRetina = Prefs.retinaDownscale
+        controller.pressRetinaForDiagnostics()
+        ok = ok && Prefs.retinaDownscale != beforeRetina
+        controller.pressRetinaForDiagnostics()
+
+        let beforeFast = Prefs.fastCapture
+        controller.pressFastCaptureForDiagnostics()
+        ok = ok && Prefs.fastCapture != beforeFast
+        if Prefs.fastCapture { ok = ok && Prefs.copyAfterCapture }
+        controller.pressFastCaptureForDiagnostics()
+
+        let beforeCancel = Prefs.cancelOnAppSwitch
+        controller.pressCancelOnSwitchForDiagnostics()
+        ok = ok && Prefs.cancelOnAppSwitch != beforeCancel
+        controller.pressCancelOnSwitchForDiagnostics()
+
+        controller.selectFormatForDiagnostics(2)
+        ok = ok && Prefs.saveFormat == SaveFormat.allCases[2]
+        controller.selectFormatForDiagnostics(1)
+        ok = ok && Prefs.saveFormat == SaveFormat.allCases[1]
+
+        var openedSystemSettings = false
+        controller.setOpenSystemSettingsHandlerForDiagnostics { openedSystemSettings = true }
+        controller.pressPermissionForDiagnostics()
+        ok = ok && openedSystemSettings
+        controller.setOpenSystemSettingsHandlerForDiagnostics(nil)
+
+        // 占用检测：重复、系统符号快捷键、无法注册三条路径都要有结果。
+        Prefs.windowHotKey = Prefs.regionHotKey
+        let duplicate = controller.validateHotKeyForDiagnostics(Prefs.regionHotKey, slot: .window)
+        Prefs.windowHotKey = oldWindowHotKey
+        let systemTaken = controller.validateHotKeyForDiagnostics(
+            KeyCombo(keyCode: 49, modifiers: UInt32(cmdKey), display: "⌘Space"),
+            slot: .region
+        )
+        let invalid = controller.validateHotKeyForDiagnostics(.unset, slot: .region)
+        print("settings hotkey validation duplicate=\(duplicate ?? "nil") system=\(systemTaken ?? "nil") invalid=\(invalid ?? "nil")")
+        ok = ok && duplicate == "与另一项重复"
+        ok = ok && systemTaken == "系统快捷键占用"
+        ok = ok && invalid == "无法注册"
+
+        controller.selectTabForSnapshot(1)
+        let shortcutState = controller.stateForDiagnostics()
+        ok = ok && controller.currentTabForDiagnostics() == 1
+        ok = ok && shortcutState["generalHidden"] as? Bool == true
+        ok = ok && shortcutState["shortcutHidden"] as? Bool == false
+        controller.selectTabForSnapshot(2)
+        let aboutState = controller.stateForDiagnostics()
+        ok = ok && controller.currentTabForDiagnostics() == 2
+        ok = ok && aboutState["aboutHidden"] as? Bool == false
+
+        let issues = controller.layoutIssuesForDiagnostics()
+        let metrics = controller.pageMetricsForDiagnostics()
+        print("settings layout issues=\(issues) metrics=\(metrics)")
+        ok = ok && issues.isEmpty
+        // 三个页面的 stack 高度必须与 Safari 中打开的 demo 1:1。
+        ok = ok && metrics["generalHeight"] == 639
+        ok = ok && metrics["shortcutHeight"] == 374
+        ok = ok && metrics["aboutHeight"] == 313
+        controller.close()
+
+        // 格式与 Retina 缩放必须真的写进文件，而不是只改设置值。
+        guard let base = testImage(width: 80, height: 40) else {
+            print("settings test: cannot make image")
+            restore()
+            exit(1)
+        }
+        let dir = URL(fileURLWithPath: "/tmp/snapkit-settings-test", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for format in SaveFormat.allCases {
+            let url = dir.appendingPathComponent("sample.\(format.fileExtension)")
+            do {
+                try ImageExporter.save(
+                    base,
+                    to: url,
+                    format: format,
+                    targetPointSize: CGSize(width: 40, height: 20)
+                )
+                let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+                let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                let width = image?.width ?? 0
+                let height = image?.height ?? 0
+                let size = (try? Data(contentsOf: url).count) ?? 0
+                print("settings save \(format.rawValue) \(width)x\(height) bytes=\(size)")
+                ok = ok && width == 40 && height == 20 && size > 0
+            } catch {
+                print("settings save \(format.rawValue) failed: \(error)")
+                ok = false
+            }
+        }
+
+        // 自动保存路径与「不显示浮层」应协同工作。
+        Prefs.saveDirectory = dir
+        Prefs.saveFormat = .png
+        Prefs.retinaDownscale = true
+        Prefs.showAfterCapture = false
+        Prefs.copyAfterCapture = false
+        Prefs.saveAfterCapture = true
+        let coordinator = CaptureCoordinator()
+        let screen = NSScreen.main ?? NSScreen.screens[0]
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        coordinator.deliverCapture(
+            base,
+            screen: screen,
+            captureRect: CGRect(x: 0, y: 0, width: 40, height: 20)
+        )
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        let saved = after.subtracting(before)
+        print("settings autosave new=\(saved.sorted()) editors=\(coordinator.editorCount)")
+        ok = ok && coordinator.editorCount == 0
+        ok = ok && saved.count == 1 && saved.first?.hasSuffix(".png") == true
+
+        restore()
+        try? FileManager.default.removeItem(at: dir)
+        print("SETTINGS TEST: \(ok ? "OK" : "FAIL")")
+        exit(ok ? 0 : 1)
+    }
+
+    private static func testImage(width: Int, height: Int) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.setFillColor(NSColor.systemBlue.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(CGRect(x: width / 4, y: height / 4, width: width / 2, height: height / 2))
+        return ctx.makeImage()
+    }
+
+    private static func shortcutRecorderTest() {
+        var ok = true
+        let combo = KeyCombo(keyCode: 49, modifiers: 0, display: "⌃⌥Space")
+        let recorder = HotKeyRecorderView(combo: combo)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView()
+        window.contentView = container
+        container.addSubview(recorder)
+        NSLayoutConstraint.activate([
+            recorder.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            recorder.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        ok = ok && recorder.badgePartsForDiagnostics == ["⌃", "⌥", "Space"]
+        print("shortcut badges=\(recorder.badgePartsForDiagnostics)")
+
+        recorder.beginRecordingForDiagnostics()
+        print("shortcut recording=\(recorder.isRecordingForDiagnostics) pill=\(recorder.recordingPillVisibleForDiagnostics) breathing=\(recorder.recordingPillBreathingForDiagnostics)")
+        ok = ok && recorder.isRecordingForDiagnostics
+        ok = ok && recorder.recordingPillVisibleForDiagnostics
+        ok = ok && recorder.recordingPillBreathingForDiagnostics
+        ok = ok && recorder.recordingPillDotBreathingForDiagnostics
+        ok = ok && !recorder.recordingPillFrameBreathingForDiagnostics
+
+        recorder.setStatus(.registered)
+        let dotColor = recorder.statusDotColorForDiagnostics
+        ok = ok && dotColor?.usingColorSpace(.sRGB)?.greenComponent ?? 0 > 0.5
+        print("shortcut statusDot=\(String(describing: dotColor))")
+
+        recorder.cancelRecording()
+        print("shortcut cancelled recording=\(recorder.isRecordingForDiagnostics) pill=\(recorder.recordingPillVisibleForDiagnostics) breathing=\(recorder.recordingPillBreathingForDiagnostics)")
+        ok = ok && !recorder.isRecordingForDiagnostics
+        ok = ok && !recorder.recordingPillVisibleForDiagnostics
+        ok = ok && !recorder.recordingPillBreathingForDiagnostics
+
+        // 再录一次，确认真实按键会更新徽标并结束录制。
+        var changed: KeyCombo?
+        recorder.onChange = { changed = $0 }
+        recorder.beginRecordingForDiagnostics()
+        let event = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control, .option],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        )
+        if let event { recorder.keyDown(with: event) }
+        print("shortcut recorded=\(changed?.display ?? "nil") badges=\(recorder.badgePartsForDiagnostics)")
+        ok = ok && changed?.display == "⌃⌥A"
+        ok = ok && recorder.badgePartsForDiagnostics == ["⌃", "⌥", "A"]
+        ok = ok && !recorder.isRecordingForDiagnostics
+        var cleared: KeyCombo?
+        recorder.onChange = { cleared = $0 }
+        recorder.clearForDiagnostics()
+        ok = ok && recorder.isUnsetForDiagnostics
+        ok = ok && recorder.badgePartsForDiagnostics.isEmpty
+        ok = ok && cleared?.display == ""
+
+        window.close()
+        print("SHORTCUT RECORDER TEST: \(ok ? "OK" : "FAIL")")
+        exit(ok ? 0 : 1)
+    }
+
+    private static func snapshotShortcutRecording() {
+        let controller = SettingsWindowController()
+        controller.showWindow(nil)
+        controller.selectTabForSnapshot(1)
+        controller.beginShortcutRecordingForSnapshot()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            if let window = controller.window {
+                captureWindow(window, to: "/tmp/snapkit-settings-shortcuts-recording.png") {
+                    controller.close()
+                    NSApp.terminate(nil)
+                }
+            } else {
+                controller.close()
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private static func snapshotShortcutStatus() {
+        let controller = SettingsWindowController()
+        controller.showWindow(nil)
+        controller.updateHotKeyStates([
+            .region: .registered,
+            .window: .systemConflict,
+            .fullscreen: .failed,
+            .ocr: .noResponse
+        ])
+        controller.selectTabForSnapshot(1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if let window = controller.window {
+                captureWindow(window, to: "/tmp/snapkit-settings-shortcuts-status.png") {
+                    controller.close()
+                    NSApp.terminate(nil)
+                }
+            } else {
+                controller.close()
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    /// 设置窗口使用 setFrame 自适应高度，离屏 cacheDisplay 在延迟布局后可能拿到
+    /// 未重绘的图层树；这里用 ScreenCaptureKit 按窗口号抓真实上屏内容。
+    private static func captureWindow(_ window: NSWindow, to path: String, then finish: @escaping () -> Void) {
+        let scale = window.backingScaleFactor
+        let frame = window.frame
+        let screen = window.screen ?? NSScreen.main!
+        Task { @MainActor in
+            do {
+                let image = try await ScreenCapturer.captureWindow(id: CGWindowID(window.windowNumber), scale: scale)
+                let cgRect = CGRect(
+                    x: frame.origin.x * scale,
+                    y: (screen.frame.maxY - frame.maxY) * scale,
+                    width: frame.width * scale,
+                    height: frame.height * scale
+                ).integral
+                let clipped = image.cropping(to: cgRect.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)))
+                if let clipped,
+                   let data = ImageExporter.pngData(clipped) {
+                    try? data.write(to: URL(fileURLWithPath: path))
+                    print("snapshot: \(path)")
+                } else {
+                    snapshot(window, to: path)
+                }
+                finish()
+            } catch {
+                print("snapshot failed: \(error)")
+                snapshot(window, to: path)
+                finish()
+            }
+        }
+    }
+
+    private static func snapshotSettings() {
+        let controller = SettingsWindowController()
+        controller.showWindow(nil)
+        let names = ["general", "shortcuts", "about"]
+
+        func step(_ index: Int) {
+            guard index < names.count else {
+                controller.close()
+                NSApp.terminate(nil)
+                return
+            }
+            controller.selectTabForSnapshot(index)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if let window = controller.window {
+                    captureWindow(window, to: "/tmp/snapkit-settings-\(names[index]).png") {
+                        step(index + 1)
+                    }
+                } else {
+                    step(index + 1)
+                }
+            }
+        }
+        step(0)
+    }
+
+    private static func snapshotToolbarStates() {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            NSApp.terminate(nil)
+            return
+        }
+        let image = demoImage()
+        let rect = CGRect(
+            x: screen.frame.midX - CGFloat(image.width) / 2,
+            y: screen.frame.midY - CGFloat(image.height) / 2,
+            width: CGFloat(image.width),
+            height: CGFloat(image.height)
+        )
+        CGWarpMouseCursorPosition(CGPoint(x: rect.midX, y: rect.midY))
+        let controller = InlineEditorController(image: image, screen: screen, captureRect: rect)
+        controller.showWindow(nil)
+        guard let canvas = controller.window?.contentView as? InlineCanvasView else {
+            NSApp.terminate(nil)
+            return
+        }
+        let states: [(String, AnnotationTool)] = [
+            ("select", .select),
+            ("rectangle", .rectangle),
+            ("text", .text),
+            ("mosaic", .mosaic)
+        ]
+        func capture(_ index: Int) {
+            guard index < states.count else {
+                NSApp.terminate(nil)
+                return
+            }
+            let state = states[index]
+            controller.setToolForSnapshot(state.1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                if let window = controller.window {
+                    print("toolbar \(state.0) frame=\(controller.toolbarSizeForDiagnostics()) groups=\(controller.visibleOptionGroups())")
+                    snapshot(window, to: "/tmp/snapkit-toolbar-\(state.0).png")
+                }
+                capture(index + 1)
+            }
+        }
+        _ = canvas
+        capture(0)
+    }
 
     private static func snapshotTextInput() {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else {
@@ -1010,6 +1811,13 @@ enum SnapshotTool {
 
         image.unlockFocus()
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    }
+
+    private static func writePNG(_ image: CGImage, to path: String) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        try? data.write(to: URL(fileURLWithPath: path))
+        print("snapshot: \(path)")
     }
 
     private static func snapshot(_ window: NSWindow, to path: String) {

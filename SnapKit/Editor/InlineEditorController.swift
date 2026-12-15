@@ -7,9 +7,16 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     var onClose: (() -> Void)?
 
     private let image: CGImage
+    private let capturePointSize: CGSize
     private let canvas: InlineCanvasView
     private let toolbar = NSView()
     private let stack = NSStackView()
+    private let toolbarStack = NSStackView()
+    private let optionsRow = NSStackView()
+    private let widthGroup = NSStackView()
+    private let colorGroup = NSStackView()
+    private let fontGroup = NSStackView()
+    private let mosaicGroup = NSStackView()
 
     private let toolOrder: [AnnotationTool] = [
         .select, .rectangle, .ellipse, .line, .arrow, .pen, .highlighter, .text, .mosaic
@@ -37,7 +44,10 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     private var undoButton: NSButton?
     private var redoButton: NSButton?
     private var widthSlider: NSSlider?
+    private var mosaicModeControl: NSSegmentedControl?
+    private var mosaicDensitySlider: NSSlider?
     private var ocrButton: NSButton?
+    private var closeButtonRef: NSButton?
     private var mouseMonitor: Any?
     private var keyMonitor: Any?
     private var rightClickMonitor: Any?
@@ -53,6 +63,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     init(image: CGImage, screen: NSScreen, captureRect: CGRect) {
         self.image = image
+        self.capturePointSize = captureRect.size
 
         let screenFrame = screen.frame
         let screenBounds = CGRect(origin: .zero, size: screenFrame.size)
@@ -114,15 +125,22 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         canvas.onLineWidthChange = { [weak self] width in
             self?.widthSlider?.doubleValue = width
         }
+        canvas.onTextSizeChange = { [weak self] size in
+            guard let self, self.fontSizeField?.currentEditor() == nil else { return }
+            self.fontSizeField?.stringValue = String(Int(size.rounded()))
+        }
+        canvas.onMosaicSettingsChange = { [weak self] style, density in
+            self?.syncMosaicControls(style: style, density: density)
+        }
         canvas.onSelectionChange = { [weak self] _ in
-            self?.syncTextControls()
+            self?.updateToolOptions()
         }
         canvas.onEditBegin = { [weak self] in self?.pushUndoSnapshot() }
         canvas.onAnnotationsChanged = { [weak self] updated in
             guard let self else { return }
             self.annotations = updated
             self.updateHistoryButtons()
-            self.syncTextControls()
+            self.updateToolOptions()
         }
         canvas.onImageRectChange = { [weak self] in
             guard let self else { return }
@@ -159,7 +177,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         updateToolButtons()
         updateColorButtons()
         updateHistoryButtons()
-        syncTextControls()
+        updateToolOptions()
         window.makeFirstResponder(canvas)
     }
 
@@ -240,14 +258,24 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         toolbar.layer?.shadowRadius = 14
         toolbar.layer?.shadowOffset = CGSize(width: 0, height: -4)
 
+        func smallLabel(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: 10)
+            label.textColor = .secondaryLabelColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+            return label
+        }
+
+        // 第一行：只放工具与全局动作。
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 4
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        stack.heightAnchor.constraint(equalToConstant: 52).isActive = true
 
         for (index, tool) in toolOrder.enumerated() {
             let button = iconButton(
-                symbol: tool.symbolName,
+                icon: tool.tablerIcon,
                 tooltip: tool.title,
                 tag: index,
                 action: #selector(selectTool(_:))
@@ -257,7 +285,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         }
 
         let ocr = iconButton(
-            symbol: "doc.text.magnifyingglass",
+            icon: .ocr,
             tooltip: "识别文字并复制",
             action: #selector(recognizeText)
         )
@@ -266,11 +294,62 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
         stack.addArrangedSubview(separator())
 
+        let undo = iconButton(icon: .undo, tooltip: "撤销 ⌘Z", action: #selector(undoAction))
+        let redo = iconButton(icon: .redo, tooltip: "重做 ⇧⌘Z", action: #selector(redoAction))
+        undoButton = undo
+        redoButton = redo
+        stack.addArrangedSubview(undo)
+        stack.addArrangedSubview(redo)
+
+        stack.addArrangedSubview(separator())
+
+        stack.addArrangedSubview(iconButton(
+            icon: .save,
+            tooltip: "保存 PNG（⌘S）",
+            action: #selector(saveAction)
+        ))
+        stack.addArrangedSubview(iconButton(
+            icon: .copy,
+            tooltip: "复制并关闭（↩ / ⌘C）",
+            action: #selector(copyAndClose)
+        ))
+        let closeButton = iconButton(icon: .close, tooltip: "取消（Esc）", action: #selector(cancelAction))
+        closeButton.contentTintColor = .systemRed
+        closeButtonRef = closeButton
+        stack.addArrangedSubview(closeButton)
+
+        // 第二行：当前工具/选中标注对应的参数，没用到时整行收起。
+        optionsRow.orientation = .horizontal
+        optionsRow.alignment = .centerY
+        optionsRow.spacing = 8
+        optionsRow.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 6, right: 10)
+        optionsRow.isHidden = true
+        // 固定参数行高度：不同控件（滑杆/段控/下拉）内在高度略有差异，
+        // 不固定的话切换工具会让工具条在 68–71pt 之间轻微跳动。
+        optionsRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        widthGroup.orientation = .horizontal
+        widthGroup.alignment = .centerY
+        widthGroup.spacing = 5
+        widthGroup.addArrangedSubview(smallLabel("粗细"))
+        let slider = NSSlider(value: 4, minValue: 1, maxValue: 16, target: self, action: #selector(changeWidth(_:)))
+        slider.controlSize = .small
+        slider.toolTip = "线条粗细（选中标注后滚轮也可调节）"
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        widthSlider = slider
+        widthGroup.addArrangedSubview(slider)
+        optionsRow.addArrangedSubview(widthGroup)
+
+        colorGroup.orientation = .horizontal
+        colorGroup.alignment = .centerY
+        colorGroup.spacing = 4
         for (index, color) in palette.enumerated() {
             let button = colorButton(color: color, tag: index)
             colorButtons.append(button)
-            stack.addArrangedSubview(button)
+            colorGroup.addArrangedSubview(button)
         }
+        optionsRow.addArrangedSubview(colorGroup)
 
         let stylePopup = NSPopUpButton()
         stylePopup.controlSize = .small
@@ -283,14 +362,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         stylePopup.translatesAutoresizingMaskIntoConstraints = false
         stylePopup.widthAnchor.constraint(equalToConstant: 104).isActive = true
         textStylePopup = stylePopup
-        stack.addArrangedSubview(stylePopup)
+        optionsRow.addArrangedSubview(stylePopup)
 
-        let fontLabel = NSTextField(labelWithString: "字号")
-        fontLabel.font = .systemFont(ofSize: 10)
-        fontLabel.textColor = .secondaryLabelColor
-        fontLabel.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(fontLabel)
-
+        fontGroup.orientation = .horizontal
+        fontGroup.alignment = .centerY
+        fontGroup.spacing = 4
+        fontGroup.addArrangedSubview(smallLabel("字号"))
         let sizeField = NSTextField()
         sizeField.controlSize = .small
         sizeField.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -314,75 +391,142 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         sizeField.translatesAutoresizingMaskIntoConstraints = false
         sizeField.widthAnchor.constraint(equalToConstant: 44).isActive = true
         fontSizeField = sizeField
-        stack.addArrangedSubview(sizeField)
+        fontGroup.addArrangedSubview(sizeField)
+        fontGroup.addArrangedSubview(smallLabel("px"))
+        optionsRow.addArrangedSubview(fontGroup)
 
-        let pxLabel = NSTextField(labelWithString: "px")
-        pxLabel.font = .systemFont(ofSize: 10)
-        pxLabel.textColor = .secondaryLabelColor
-        pxLabel.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(pxLabel)
+        mosaicGroup.orientation = .horizontal
+        mosaicGroup.alignment = .centerY
+        mosaicGroup.spacing = 6
+        let mosaicMode = NSSegmentedControl(
+            labels: ["马赛克", "高斯模糊"],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(changeMosaicStyle(_:))
+        )
+        mosaicMode.controlSize = .small
+        mosaicMode.selectedSegment = 0
+        mosaicMode.toolTip = "马赛克或高斯模糊"
+        mosaicMode.translatesAutoresizingMaskIntoConstraints = false
+        mosaicMode.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        mosaicModeControl = mosaicMode
+        mosaicGroup.addArrangedSubview(mosaicMode)
+        mosaicGroup.addArrangedSubview(smallLabel("密度"))
+        let density = NSSlider(value: 0.4, minValue: 0.05, maxValue: 1, target: self, action: #selector(changeMosaicDensity(_:)))
+        density.controlSize = .small
+        density.toolTip = "马赛克密度/模糊强度（选中后滚轮也可调节）"
+        density.translatesAutoresizingMaskIntoConstraints = false
+        density.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        mosaicDensitySlider = density
+        mosaicGroup.addArrangedSubview(density)
+        optionsRow.addArrangedSubview(mosaicGroup)
 
-        let slider = NSSlider(value: 4, minValue: 1, maxValue: 16, target: self, action: #selector(changeWidth(_:)))
-        slider.controlSize = .small
-        slider.toolTip = "线条粗细（选中标注后滚轮也可调节）"
-        slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.widthAnchor.constraint(equalToConstant: 62).isActive = true
-        widthSlider = slider
-        stack.addArrangedSubview(slider)
-
-        stack.addArrangedSubview(separator())
-
-        let undo = iconButton(symbol: "arrow.uturn.backward", tooltip: "撤销 ⌘Z", action: #selector(undoAction))
-        let redo = iconButton(symbol: "arrow.uturn.forward", tooltip: "重做 ⇧⌘Z", action: #selector(redoAction))
-        undoButton = undo
-        redoButton = redo
-        stack.addArrangedSubview(undo)
-        stack.addArrangedSubview(redo)
-
-        stack.addArrangedSubview(separator())
-
-        stack.addArrangedSubview(iconButton(
-            symbol: "square.and.arrow.down",
-            tooltip: "保存 PNG（⌘S）",
-            action: #selector(saveAction)
-        ))
-        stack.addArrangedSubview(iconButton(
-            symbol: "doc.on.doc",
-            tooltip: "复制并关闭（↩ / ⌘C）",
-            action: #selector(copyAndClose)
-        ))
-        let closeButton = iconButton(symbol: "xmark", tooltip: "取消（Esc）", action: #selector(cancelAction))
-        closeButton.contentTintColor = .systemRed
-        stack.addArrangedSubview(closeButton)
-
-        // 先关闭 autoresizing，避免 StackView 初始宽度 0 与内部约束打架。
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.frame = CGRect(x: 0, y: 0, width: 760, height: 52)
-        toolbar.addSubview(stack)
+        toolbarStack.orientation = .vertical
+        toolbarStack.alignment = .leading
+        toolbarStack.spacing = 0
+        toolbarStack.translatesAutoresizingMaskIntoConstraints = false
+        toolbarStack.addArrangedSubview(stack)
+        toolbarStack.addArrangedSubview(optionsRow)
+        toolbar.addSubview(toolbarStack)
         canvas.addSubview(toolbar)
 
-        let fit = stack.fittingSize
-        let width = fit.width > 200 ? ceil(fit.width) : 760
-        let size = CGSize(width: max(320, width), height: 52)
-        toolbar.frame = CGRect(origin: .zero, size: size)
+        toolbar.frame = CGRect(x: 0, y: 0, width: 600, height: 52)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: toolbar.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor)
+            toolbarStack.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+            toolbarStack.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+            toolbarStack.topAnchor.constraint(equalTo: toolbar.topAnchor),
+            toolbarStack.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor)
         ])
+        updateToolOptions()
+    }
+
+    /// 开发期诊断：读取第二行各参数分组的显隐状态。
+    func visibleOptionGroups() -> (row: Bool, width: Bool, color: Bool, font: Bool, mosaic: Bool, textStyle: Bool) {
+        (
+            !optionsRow.isHidden,
+            !widthGroup.isHidden,
+            !colorGroup.isHidden,
+            !fontGroup.isHidden,
+            !mosaicGroup.isHidden,
+            !(textStylePopup?.isHidden ?? true)
+        )
+    }
+
+    /// 开发期诊断：工具条实际尺寸（第二行出现时应变高）。
+    func toolbarSizeForDiagnostics() -> CGSize { toolbar.frame.size }
+
+    /// 开发期诊断：两行各自的拟合高度，用于确认隐藏参数行后不再占位。
+    func toolbarRowHeights() -> (stack: CGFloat, options: CGFloat, optionsHidden: Bool) {
+        (stack.fittingSize.height, optionsRow.fittingSize.height, optionsRow.isHidden)
+    }
+
+    /// 开发期诊断：撤销/重做是否可用，用于核对图标黑/灰。
+    func historyAvailability() -> (undo: Bool, redo: Bool) {
+        (!undoStack.isEmpty, !redoStack.isEmpty)
+    }
+
+    /// 开发期诊断：触发一次撤销，等价于点按钮。
+    func undoForDiagnostics() { undoAction() }
+
+    /// 开发期诊断：工具条图标的实际配色（label/tertiary/red/nil）。
+    func toolbarIconTints() -> [String: String] {
+        func name(_ color: NSColor?) -> String {
+            guard let color = color?.usingColorSpace(.sRGB) else { return "nil" }
+            func near(_ target: NSColor) -> Bool {
+                guard let t = target.usingColorSpace(.sRGB) else { return false }
+                return abs(color.redComponent - t.redComponent) < 0.02
+                    && abs(color.greenComponent - t.greenComponent) < 0.02
+                    && abs(color.blueComponent - t.blueComponent) < 0.02
+                    && abs(color.alphaComponent - t.alphaComponent) < 0.02
+            }
+            if near(.labelColor) { return "label" }
+            if near(.tertiaryLabelColor) { return "tertiary" }
+            if near(.systemRed) { return "red" }
+            return "other"
+        }
+        var result: [String: String] = [:]
+        for (index, button) in toolButtons.enumerated() {
+            result["tool\(index)"] = name(button.contentTintColor)
+        }
+        result["ocr"] = name(ocrButton?.contentTintColor)
+        result["undo"] = name(undoButton?.contentTintColor)
+        result["redo"] = name(redoButton?.contentTintColor)
+        result["close"] = name(closeButtonRef?.contentTintColor)
+        return result
+    }
+
+    /// 开发期诊断：每个工具按钮实际使用的图标（应为 Tabler 对应项）。
+    func toolButtonIcons() -> [(String, Bool)] {
+        zip(toolOrder, toolButtons).map { tool, button in
+            (tool.tablerIcon.rawValue, button.image != nil && button.image!.isTemplate)
+        }
+    }
+
+    /// 开发期快照入口：切换工具并立即刷新上下文工具条。
+    func setToolForSnapshot(_ tool: AnnotationTool) {
+        finishTextEditing(commit: true)
+        canvas.tool = tool
+        canvas.selectedIndex = nil
+        updateToolButtons()
+        updateToolOptions()
     }
 
     private func iconButton(
-        symbol: String,
+        icon: TablerIcon,
         tooltip: String,
         tag: Int = 0,
         action: Selector
     ) -> NSButton {
         let button = NSButton()
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
-        if button.image == nil { button.title = tooltip }
-        button.imagePosition = .imageOnly
+        if let image = icon.image() {
+            button.image = image
+            button.imagePosition = .imageOnly
+        } else {
+            // 矢量解析失败时退回文字，避免出现空按钮。
+            button.title = tooltip
+        }
+        // 图标配色规则：默认一律黑色；只有关闭是红色，撤销/重做按可用性黑/灰。
+        button.contentTintColor = .labelColor
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.target = self
@@ -424,6 +568,57 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         view.widthAnchor.constraint(equalToConstant: 1).isActive = true
         view.heightAnchor.constraint(equalToConstant: 22).isActive = true
         return view
+    }
+
+    /// 第二行只显示当前工具或当前选中标注真正需要的设置。
+    private func updateToolOptions() {
+        let selected = canvas.selectedIndex.flatMap {
+            annotations.indices.contains($0) ? annotations[$0] : nil
+        }
+        let kind = selected?.tool ?? canvas.tool
+        let showStroke: Bool
+        switch kind {
+        case .rectangle, .ellipse, .line, .arrow, .pen, .highlighter:
+            showStroke = true
+        default:
+            showStroke = false
+        }
+        let showText = kind == .text
+        let showMosaic = kind == .mosaic
+        let showColor = showStroke || showText
+
+        widthGroup.isHidden = !showStroke
+        colorGroup.isHidden = !showColor
+        textStylePopup?.isHidden = !showText
+        fontGroup.isHidden = !showText
+        mosaicGroup.isHidden = !showMosaic
+        optionsRow.isHidden = !(showStroke || showText || showMosaic)
+
+        widthSlider?.doubleValue = Double(selected?.lineWidth ?? canvas.lineWidth)
+        if showText {
+            syncTextControls()
+        }
+        if showMosaic {
+            let style = selected?.mosaicStyle ?? canvas.mosaicStyle
+            let density = selected?.mosaicDensity ?? canvas.mosaicDensity
+            syncMosaicControls(style: style, density: density)
+        }
+        resizeToolbar()
+    }
+
+    private func syncMosaicControls(style: MosaicStyle, density: CGFloat) {
+        mosaicModeControl?.selectedSegment = style == .gaussian ? 1 : 0
+        mosaicDensitySlider?.doubleValue = Double(density)
+    }
+
+    private func resizeToolbar() {
+        toolbarStack.layoutSubtreeIfNeeded()
+        let width = max(320, ceil(stack.fittingSize.width))
+        let height = max(52, ceil(toolbarStack.fittingSize.height))
+        let size = CGSize(width: width, height: height)
+        guard toolbar.frame.size != size else { return }
+        toolbar.frame.size = size
+        layoutToolbar()
     }
 
     private func layoutToolbar() {
@@ -483,7 +678,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         canvas.tool = toolOrder[sender.tag]
         canvas.selectedIndex = nil
         updateToolButtons()
-        syncTextControls()
+        updateToolOptions()
         window?.makeFirstResponder(canvas)
     }
 
@@ -506,6 +701,41 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         if let index = canvas.selectedIndex, annotations.indices.contains(index) {
             pushUndoSnapshot()
             annotations[index].lineWidth = width
+            canvas.annotations = annotations
+        }
+        window?.makeFirstResponder(canvas)
+    }
+
+    @objc private func changeMosaicStyle(_ sender: NSSegmentedControl) {
+        applyMosaicStyle(sender.selectedSegment == 1 ? .gaussian : .mosaic)
+    }
+
+    /// 开发期诊断入口：等价于点选马赛克/高斯模糊段控。
+    func setMosaicStyleForSnapshot(_ style: MosaicStyle) {
+        applyMosaicStyle(style)
+    }
+
+    private func applyMosaicStyle(_ style: MosaicStyle) {
+        canvas.mosaicStyle = style
+        if let index = canvas.selectedIndex,
+           annotations.indices.contains(index),
+           annotations[index].tool == .mosaic {
+            pushUndoSnapshot()
+            annotations[index].mosaicStyle = style
+            canvas.annotations = annotations
+        }
+        syncMosaicControls(style: style, density: canvas.mosaicDensity)
+        window?.makeFirstResponder(canvas)
+    }
+
+    @objc private func changeMosaicDensity(_ sender: NSSlider) {
+        let density = min(max(CGFloat(sender.doubleValue), 0.05), 1)
+        canvas.mosaicDensity = density
+        if let index = canvas.selectedIndex,
+           annotations.indices.contains(index),
+           annotations[index].tool == .mosaic {
+            pushUndoSnapshot()
+            annotations[index].mosaicDensity = density
             canvas.annotations = annotations
         }
         window?.makeFirstResponder(canvas)
@@ -602,7 +832,8 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     private func updateToolButtons() {
         for (index, button) in toolButtons.enumerated() {
             let active = toolOrder[index] == canvas.tool
-            button.contentTintColor = active ? .controlAccentColor : .labelColor
+            // 选中态只靠背景提示，图标始终黑色，不跟着换色。
+            button.contentTintColor = .labelColor
             button.layer?.backgroundColor = active
                 ? NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
                 : NSColor.clear.cgColor
@@ -619,8 +850,13 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     }
 
     private func updateHistoryButtons() {
-        undoButton?.isEnabled = !undoStack.isEmpty
-        redoButton?.isEnabled = !redoStack.isEmpty
+        let canUndo = !undoStack.isEmpty
+        let canRedo = !redoStack.isEmpty
+        undoButton?.isEnabled = canUndo
+        redoButton?.isEnabled = canRedo
+        // 显式着色：模板图在禁用态不会自动变灰，这里手动区分黑/灰。
+        undoButton?.contentTintColor = canUndo ? .labelColor : .tertiaryLabelColor
+        redoButton?.contentTintColor = canRedo ? .labelColor : .tertiaryLabelColor
     }
 
     // MARK: - 标注
@@ -901,13 +1137,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             return
         }
 
+        let format = Prefs.saveFormat
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = ImageExporter.defaultFileName()
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = ImageExporter.defaultFileName(format: format)
         panel.canCreateDirectories = true
-        if let directory = Prefs.saveDirectory {
-            panel.directoryURL = directory
-        }
+        panel.directoryURL = Prefs.effectiveSaveDirectory
 
         // 浮层是 screenSaver 级别，会盖住保存面板；先收起，取消后再恢复。
         window?.orderOut(nil)
@@ -920,7 +1155,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         }
 
         do {
-            try ImageExporter.savePNG(final, to: url)
+            try ImageExporter.save(
+                final,
+                to: url,
+                format: format,
+                targetPointSize: Prefs.retinaDownscale ? capturePointSize : nil
+            )
             Prefs.saveDirectory = url.deletingLastPathComponent()
             close()
         } catch {
@@ -958,6 +1198,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         guard !isRecognizing else { return }
         isRecognizing = true
         ocrButton?.isEnabled = false
+        ocrButton?.contentTintColor = .tertiaryLabelColor
         showStatus("正在识别文字…")
 
         let image = self.image
@@ -967,6 +1208,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
                 guard let self else { return }
                 self.isRecognizing = false
                 self.ocrButton?.isEnabled = true
+                self.ocrButton?.contentTintColor = .labelColor
 
                 guard !text.isEmpty else {
                     NSSound.beep()

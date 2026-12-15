@@ -212,13 +212,41 @@ final class CaptureCoordinator {
     /// 当前编辑浮层数量；供诊断/测试使用。
     var editorCount: Int { editors.count }
 
-    /// 快速截图开启时跳过桌面浮层，直接把截图写入剪贴板。
+    /// 按快捷截图/复制/保存偏好执行：显示浮层、复制到剪贴板、自动保存，可同时发生。
     func deliverCapture(_ image: CGImage, screen: NSScreen, captureRect: CGRect) {
-        if Prefs.fastCapture {
+        if Prefs.copyAfterCapture {
             ImageExporter.copyToPasteboard(image)
-            return
         }
-        editors.show(image: image, screen: screen, captureRect: captureRect)
+        if Prefs.saveAfterCapture {
+            autoSave(image, screen: screen, captureRect: captureRect)
+        }
+        if Prefs.showAfterCapture {
+            editors.show(image: image, screen: screen, captureRect: captureRect)
+        }
+    }
+
+    private func autoSave(_ image: CGImage, screen: NSScreen, captureRect: CGRect) {
+        let directory = Prefs.effectiveSaveDirectory
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            let url = directory.appendingPathComponent(ImageExporter.defaultFileName())
+            try ImageExporter.save(
+                image,
+                to: url,
+                format: Prefs.saveFormat,
+                targetPointSize: Prefs.retinaDownscale ? captureRect.size : nil
+            )
+        } catch {
+            ocrHUD.show(
+                "自动保存失败：\(error.localizedDescription)",
+                success: false,
+                near: captureRect,
+                on: screen
+            )
+        }
     }
 
     // MARK: - 权限与错误

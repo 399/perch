@@ -61,25 +61,70 @@ enum ImageExporter {
         }
     }
 
-    static func defaultFileName() -> String {
+    static func defaultFileName(format: SaveFormat = Prefs.saveFormat) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "SnapKit \(formatter.string(from: Date())).png"
+        return "SnapKit \(formatter.string(from: Date())).\(format.fileExtension)"
     }
 
-    static func savePNG(_ image: CGImage, to url: URL) throws {
-        // 直接让 ImageIO 写文件，避免先把整张 PNG 编码进 Data 再写盘。
+    /// 保存时按需缩到屏幕 point 尺寸；不传目标尺寸则保留原始 Retina 像素。
+    static func downscaled(_ image: CGImage, toPointSize target: CGSize) -> CGImage? {
+        let width = max(1, Int(target.width.rounded()))
+        let height = max(1, Int(target.height.rounded()))
+        guard width < image.width || height < image.height else { return image }
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+
+    static func save(
+        _ image: CGImage,
+        to url: URL,
+        format: SaveFormat = Prefs.saveFormat,
+        targetPointSize: CGSize? = nil
+    ) throws {
+        let output: CGImage
+        if let targetPointSize, let scaled = downscaled(image, toPointSize: targetPointSize) {
+            output = scaled
+        } else {
+            output = image
+        }
+
         guard let destination = CGImageDestinationCreateWithURL(
             url as CFURL,
-            UTType.png.identifier as CFString,
+            format.contentType.identifier as CFString,
             1,
             nil
         ) else {
-            throw NSError(domain: "SnapKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "PNG 编码失败"])
+            throw NSError(
+                domain: "SnapKit",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "\(format.title) 编码失败"]
+            )
         }
-        CGImageDestinationAddImage(destination, image, nil)
+        let properties: CFDictionary? = format == .jpeg
+            ? [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
+            : nil
+        CGImageDestinationAddImage(destination, output, properties)
         guard CGImageDestinationFinalize(destination) else {
-            throw NSError(domain: "SnapKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "PNG 写入失败"])
+            throw NSError(
+                domain: "SnapKit",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "\(format.title) 写入失败"]
+            )
         }
+    }
+
+    static func savePNG(_ image: CGImage, to url: URL) throws {
+        try save(image, to: url, format: .png)
     }
 }

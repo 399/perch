@@ -103,7 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SnapKit")
+            // 菜单栏图标同样取自 Tabler（screenshot），作为模板图自动适配深浅色。
+            let image = TablerIcon.appIcon.image(pointSize: 18)
+                ?? NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SnapKit")
             image?.isTemplate = true
             button.image = image
             button.toolTip = "SnapKit 截图"
@@ -114,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem("窗口截图", #selector(menuCaptureWindow)))
         menu.addItem(menuItem("全屏截图", #selector(menuCaptureFullScreen)))
         menu.addItem(menuItem("文字识别 OCR", #selector(menuCaptureOCR)))
-        menu.addItem(menuItem("钉住剪贴板", #selector(menuPinClipboard)))
+        menu.addItem(menuItem("快捷贴图", #selector(menuPinClipboard)))
         let fastItem = menuItem("快速截图（直接复制）", #selector(toggleFastCapture))
         fastItem.state = Prefs.fastCapture ? .on : .off
         menu.addItem(fastItem)
@@ -122,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(menuItem("设置…", #selector(openSettings)))
         menu.addItem(menuItem("打开屏幕录制设置", #selector(openPermissionSettings)))
+        menu.addItem(menuItem("打开输入监控设置", #selector(openInputPermissionSettings)))
         menu.addItem(.separator())
         menu.addItem(menuItem("关于 SnapKit", #selector(showAbout)))
         menu.addItem(menuItem("退出 SnapKit", #selector(quit)))
@@ -143,8 +146,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuPinClipboard() { coordinator.pinClipboard() }
     @objc private func openPermissionSettings() { ScreenPermission.openSystemSettings() }
 
+    @objc private func openInputPermissionSettings() {
+        if InputPermission.isGranted {
+            InputPermission.openSystemSettings()
+        } else {
+            _ = InputPermission.request()
+        }
+    }
+
     @objc private func toggleFastCapture(_ sender: NSMenuItem) {
         Prefs.fastCapture.toggle()
+        if Prefs.fastCapture { Prefs.copyAfterCapture = true }
         syncFastCaptureMenu()
         settingsController?.updateFastCapture(Prefs.fastCapture)
     }
@@ -189,9 +201,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     self.registerHotKeys(showErrors: false)
                 }
-            }
-            controller.onInputPermissionAvailable = { [weak self] in
-                self?.startConflictMonitorIfNeeded()
             }
             controller.onFastCaptureChanged = { [weak self] in
                 self?.syncFastCaptureMenu()
@@ -261,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var states: [HotKeySlot: HotKeyState] = [:]
 
         func record(_ slot: HotKeySlot, _ combo: KeyCombo, _ token: UInt32?, _ name: String) {
+            guard combo.isValid else { return }
             if token == nil {
                 states[slot] = .failed
                 failures.append("\(name) · \(combo.display)")
@@ -305,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.noteHotKeyFired(.pin, combo: pinCombo)
             self?.coordinator.pinClipboard()
         })
-        record(.pin, pinCombo, pin, "钉图")
+        record(.pin, pinCombo, pin, "快捷贴图")
 
         hotKeyStates = states
         settingsController?.updateHotKeyStates(states)

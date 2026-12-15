@@ -7,8 +7,24 @@ struct KeyCombo: Codable, Equatable {
     var modifiers: UInt32
     var display: String
 
+    /// 清除快捷键后使用的空组合。
+    static let unset = KeyCombo(keyCode: 0, modifiers: 0, display: "")
+
     /// 不限制修饰键组合；单个 F 键、⇧/⌘/⌃/⌥ 组合或带修饰键的字母键都可注册。
     var isValid: Bool { !display.isEmpty }
+
+    /// 设置页按键徽标：修饰键和主键分开，例如 `⌃⌥Space` → `["⌃", "⌥", "Space"]`。
+    var badgeParts: [String] {
+        guard !display.isEmpty else { return [] }
+        var rest = display
+        var parts: [String] = []
+        for symbol in ["⌃", "⌥", "⇧", "⌘"] where rest.hasPrefix(symbol) {
+            parts.append(symbol)
+            rest.removeFirst()
+        }
+        if !rest.isEmpty { parts.append(rest) }
+        return parts.isEmpty ? [display] : parts
+    }
 
     /// 从录制到的按键事件生成。
     static func from(event: NSEvent) -> KeyCombo? {

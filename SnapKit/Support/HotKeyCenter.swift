@@ -109,7 +109,9 @@ final class HotKeyCenter {
         combos.values.contains(combo)
     }
 
-    /// 试探组合是否可用：被其他应用占用时 RegisterEventHotKey 会失败。
+    /// 试探组合是否可用：同进程注册失败时返回 false。
+    /// macOS 没有第三方全局热键查询接口；跨应用抢占由 HotKeyConflictMonitor
+    /// 在用户按键后判断本应用是否收到 Carbon 事件（按下无响应）。
     /// 先注册再立刻注销，不会长期占用。
     func canRegister(_ combo: KeyCombo) -> Bool {
         guard combo.isValid else { return false }

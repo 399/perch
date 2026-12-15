@@ -1,5 +1,37 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
+import UniformTypeIdentifiers
+
+enum SaveFormat: String, CaseIterable {
+    case png
+    case jpeg
+    case tiff
+
+    var title: String {
+        switch self {
+        case .png: return "PNG（无损）"
+        case .jpeg: return "JPEG（体积小）"
+        case .tiff: return "TIFF（无损）"
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .png: return "png"
+        case .jpeg: return "jpg"
+        case .tiff: return "tiff"
+        }
+    }
+
+    var contentType: UTType {
+        switch self {
+        case .png: return .png
+        case .jpeg: return .jpeg
+        case .tiff: return .tiff
+        }
+    }
+}
 
 /// 轻量偏好设置。全部落在 UserDefaults，不引入第三方依赖。
 enum Prefs {
@@ -17,6 +49,10 @@ enum Prefs {
         static let didOnboard = "app.didOnboard"
         static let showDockIcon = "app.showDockIcon"
         static let cancelOnAppSwitch = "behavior.cancelOnAppSwitch"
+        static let saveFormat = "behavior.saveFormat"
+        static let retinaDownscale = "behavior.retinaDownscale"
+        static let showAfterCapture = "behavior.showAfterCapture"
+        static let saveAfterCapture = "behavior.saveAfterCapture"
     }
 
     static let defaultRegion = KeyCombo(
@@ -74,15 +110,78 @@ enum Prefs {
         set { encode(newValue, Key.pin) }
     }
 
+    /// 快速截图：跳过桌面编辑浮层。等价于取消「截图完成之后 → 显示」。
+    static var fastCapture: Bool {
+        get { !showAfterCapture }
+        set { showAfterCapture = !newValue }
+    }
+
+    /// 截图完成之后是否在原位显示浮层。
+    static var showAfterCapture: Bool {
+        get {
+            if let stored = defaults.object(forKey: Key.showAfterCapture) as? Bool {
+                return stored
+            }
+            // 旧版本的「快速截图」是反义开关；首次升级时迁移，避免用户设置被重置。
+            if let legacyFast = defaults.object(forKey: Key.fastCapture) as? Bool {
+                return !legacyFast
+            }
+            return true
+        }
+        set {
+            defaults.set(newValue, forKey: Key.showAfterCapture)
+            defaults.set(!newValue, forKey: Key.fastCapture)
+        }
+    }
+
+    /// 截图完成之后是否自动写入剪贴板。
     static var copyAfterCapture: Bool {
         get { defaults.object(forKey: Key.copyAfterCapture) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.copyAfterCapture) }
     }
 
-    /// 快速截图：跳过桌面编辑浮层，截图完成后直接写入剪贴板。
-    static var fastCapture: Bool {
-        get { defaults.object(forKey: Key.fastCapture) as? Bool ?? false }
-        set { defaults.set(newValue, forKey: Key.fastCapture) }
+    /// 截图完成之后是否自动保存到「截图保存位置」。
+    static var saveAfterCapture: Bool {
+        get { defaults.object(forKey: Key.saveAfterCapture) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.saveAfterCapture) }
+    }
+
+    static var saveFormat: SaveFormat {
+        get {
+            guard let raw = defaults.string(forKey: Key.saveFormat),
+                  let format = SaveFormat(rawValue: raw) else { return .png }
+            return format
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.saveFormat) }
+    }
+
+    /// 保存时是否把 Retina 2x 图缩回屏幕 point 尺寸（1x）。
+    static var retinaDownscale: Bool {
+        get { defaults.object(forKey: Key.retinaDownscale) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.retinaDownscale) }
+    }
+
+    /// 没有显式选择目录时，自动保存落到桌面。
+    static var defaultSaveDirectory: URL {
+        FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    static var effectiveSaveDirectory: URL {
+        saveDirectory ?? defaultSaveDirectory
+    }
+
+    /// 登录启动由系统登记，不另外存一份可能过期的布尔值。
+    static var launchAtLogin: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    static func setLaunchAtLogin(_ enabled: Bool) throws {
+        if enabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
+        }
     }
 
     static var saveDirectory: URL? {

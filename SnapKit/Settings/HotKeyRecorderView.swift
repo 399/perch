@@ -1,42 +1,324 @@
 import AppKit
+import QuartzCore
 
-/// 点击后按下新的组合键即可录制。Esc 取消。
-///
-/// 录制期间用本地事件监听兜底：不依赖视图是否拿到 first responder，
-/// 只要事件进了本应用就能收到；同时设置窗口会临时注销全局热键，
-/// 避免按到旧组合时被 Carbon 先截走。
+/// 一个按键徽标。修饰键单独成块，主键单独成块，尺寸对齐 demo 的 `.keycaps kbd`。
+private final class KeyCapView: NSView {
+    private let text: String
+    private let attributes: [NSAttributedString.Key: Any]
+
+    init(text: String) {
+        self.text = text
+        self.attributes = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let textWidth = (text as NSString).size(withAttributes: attributes).width
+        return NSSize(width: max(20, ceil(textWidth) + 12), height: 20)
+    }
+
+    /// 键帽只负责绘制，点击要落到外层键帽框的录制手势上。
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        SettingsTheme.keycapBackground.setFill()
+        path.fill()
+
+        let size = (text as NSString).size(withAttributes: attributes)
+        let origin = CGPoint(
+            x: bounds.midX - size.width / 2,
+            y: bounds.midY - size.height / 2
+        )
+        (text as NSString).draw(at: origin, withAttributes: attributes)
+    }
+}
+
+/// 未设置态的「点击设置」也只负责显示，点击穿透到外层键帽框。
+private final class PassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 键帽外框：白底 / #EBEBEB 边框 / 小阴影，对齐 demo 的 `.keypill`。
+private final class KeyPillView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.05
+        layer?.shadowRadius = 2
+        layer?.shadowOffset = CGSize(width: 0, height: -1)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    func updateColors() {
+        layer?.backgroundColor = SettingsTheme.recorderBackground.cgColor
+        layer?.borderColor = SettingsTheme.separator.cgColor
+    }
+}
+
+/// 键帽框尾部的清除按钮：16pt 圆形 ✕，hover 变红。
+private final class ClearButton: NSButton {
+    private var hovering = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        bezelStyle = .regularSquare
+        focusRingType = .none
+        setButtonType(.momentaryChange)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        widthAnchor.constraint(equalToConstant: 16).isActive = true
+        heightAnchor.constraint(equalToConstant: 16).isActive = true
+        attributedTitle = NSAttributedString(
+            string: "✕",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.white
+            ]
+        )
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        updateColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        updateColors()
+    }
+
+    private func updateColors() {
+        needsDisplay = true
+        layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
+    }
+}
+
+/// 录制提示条：与键帽外框一致的白底 / #EBEBEB 边 / 小阴影，只显示提示文字。
+/// 状态点单独放在行首，由 HotKeyRecorderView 控制呼吸。
+private final class RecordingPillView: NSView {
+    private let label = NSTextField(labelWithString: "请按下按键")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.05
+        layer?.shadowRadius = 2
+        layer?.shadowOffset = CGSize(width: 0, height: -1)
+
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            heightAnchor.constraint(equalToConstant: 32),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    func setMessage(_ text: String, isError: Bool) {
+        label.stringValue = text
+        label.textColor = isError ? .systemOrange : .secondaryLabelColor
+    }
+
+    private func updateColors() {
+        layer?.backgroundColor = SettingsTheme.recorderBackground.cgColor
+        layer?.borderColor = SettingsTheme.separator.cgColor
+    }
+}
+
+/// 点击键帽框进入录制，框尾 × 清除；录制时键帽框隐藏，提示条接管。
+/// 状态点在键帽框外：灰=未设置，绿=可用，红=冲突，录制中绿点呼吸。
 @MainActor
-final class HotKeyRecorderView: NSView {
+final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     var combo: KeyCombo {
-        didSet { needsDisplay = true }
+        didSet { rebuildBadges() }
     }
     var onChange: ((KeyCombo) -> Void)?
     /// 返回 nil 表示可用；返回字符串表示不可用，录制会继续并显示原因。
     var validate: ((KeyCombo) -> String?)?
     var onRecordingChanged: ((Bool) -> Void)?
 
+    private let stateDot = NSView()
+    private let keyPill = KeyPillView()
+    private let pillContent = NSStackView()
+    private let badgeStack = NSStackView()
+    private let placeholder = PassthroughLabel(labelWithString: "点击设置")
+    private let clearButton = ClearButton()
+    private let recordingPill = RecordingPillView()
+    private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
+    private let contentStack = NSStackView()
+
     private var isRecording = false
     private var keyMonitor: Any?
+    private var statusState: HotKeyState?
     private var validationError: String?
+    private var hasValidationError = false
 
     init(combo: KeyCombo) {
         self.combo = combo
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 144).isActive = true
-        heightAnchor.constraint(equalToConstant: 28).isActive = true
-        toolTip = "点击后按下新的快捷键"
+        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        toolTip = "点击键帽框设置快捷键"
+
+        stateDot.translatesAutoresizingMaskIntoConstraints = false
+        stateDot.wantsLayer = true
+        stateDot.layer?.cornerRadius = 4
+        stateDot.setContentHuggingPriority(.required, for: .horizontal)
+        stateDot.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        badgeStack.orientation = .horizontal
+        badgeStack.alignment = .centerY
+        badgeStack.spacing = 4
+
+        placeholder.font = .systemFont(ofSize: 13)
+        placeholder.textColor = .secondaryLabelColor
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+
+        clearButton.target = self
+        clearButton.action = #selector(clearCombo)
+
+        pillContent.orientation = .horizontal
+        pillContent.alignment = .centerY
+        pillContent.spacing = 4
+        pillContent.translatesAutoresizingMaskIntoConstraints = false
+        pillContent.addArrangedSubview(badgeStack)
+        pillContent.addArrangedSubview(placeholder)
+        pillContent.addArrangedSubview(clearButton)
+        keyPill.addSubview(pillContent)
+        NSLayoutConstraint.activate([
+            keyPill.heightAnchor.constraint(equalToConstant: 32),
+            keyPill.widthAnchor.constraint(equalTo: pillContent.widthAnchor, constant: 12),
+            pillContent.leadingAnchor.constraint(equalTo: keyPill.leadingAnchor, constant: 6),
+            pillContent.trailingAnchor.constraint(equalTo: keyPill.trailingAnchor, constant: -6),
+            pillContent.centerYAnchor.constraint(equalTo: keyPill.centerYAnchor)
+        ])
+
+        let keyClick = NSClickGestureRecognizer(target: self, action: #selector(keyPillClicked(_:)))
+        keyClick.delegate = self
+        keyPill.addGestureRecognizer(keyClick)
+
+        cancelButton.bezelStyle = .rounded
+        cancelButton.controlSize = .regular
+        cancelButton.font = .systemFont(ofSize: 13)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelAction)
+        cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+        cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        recordingPill.isHidden = true
+        cancelButton.isHidden = true
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(stateDot)
+        contentStack.addArrangedSubview(keyPill)
+        contentStack.addArrangedSubview(recordingPill)
+        contentStack.addArrangedSubview(cancelButton)
+        addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stateDot.widthAnchor.constraint(equalToConstant: 8),
+            stateDot.heightAnchor.constraint(equalToConstant: 8)
+        ])
+        rebuildBadges()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var intrinsicContentSize: NSSize {
+        let size = contentStack.fittingSize
+        return NSSize(width: max(size.width, 92), height: 32)
+    }
+
     override var acceptsFirstResponder: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
-        beginRecording()
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {
+        guard gestureRecognizer.view === keyPill else { return true }
+        let point = gestureRecognizer.location(in: pillContent)
+        return clearButton.isHidden || !clearButton.frame.contains(point)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -56,16 +338,66 @@ final class HotKeyRecorderView: NSView {
         endRecording()
     }
 
+    /// 同一时间只保留一个录制框时使用：静默结束，不触发全局热键恢复。
+    func cancelRecordingSilently() {
+        endRecording(notify: false)
+    }
+
+    /// 状态点颜色，对应 demo 的 `.state-dot`（绿/红/灰）。
+    func setStatus(_ state: HotKeyState?) {
+        statusState = state
+        updateStatusDot()
+    }
+
+    var isRecordingForDiagnostics: Bool { isRecording }
+    var badgePartsForDiagnostics: [String] { combo.badgeParts }
+    var recordingPillVisibleForDiagnostics: Bool { !recordingPill.isHidden }
+    var recordingPillBreathingForDiagnostics: Bool { isDotBreathing }
+    var recordingPillFrameBreathingForDiagnostics: Bool { false }
+    var recordingPillDotBreathingForDiagnostics: Bool { isDotBreathing }
+    var statusDotColorForDiagnostics: NSColor? {
+        stateDot.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))
+    }
+    var isUnsetForDiagnostics: Bool { !combo.isValid }
+
+    func beginRecordingForDiagnostics() { beginRecording() }
+
+    func clearForDiagnostics() { clearCombo() }
+
     // MARK: - 录制
+
+    @objc private func keyPillClicked(_ gesture: NSClickGestureRecognizer) {
+        guard !isRecording else { return }
+        let point = gesture.location(in: pillContent)
+        if !clearButton.isHidden, clearButton.frame.contains(point) { return }
+        beginRecording()
+    }
+
+    @objc private func clearCombo() {
+        guard !isRecording else { return }
+        combo = .unset
+        statusState = nil
+        validationError = nil
+        hasValidationError = false
+        onChange?(combo)
+        updateStatusDot()
+    }
+
+    @objc private func cancelAction() {
+        endRecording()
+        window?.makeFirstResponder(nil)
+    }
 
     private func beginRecording() {
         guard !isRecording else { return }
         validationError = nil
+        hasValidationError = false
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeFirstResponder(self)
         isRecording = true
-        needsDisplay = true
+        recordingPill.setMessage("请按下按键", isError: false)
+        setRecordingUI(true)
         installMonitor()
         onRecordingChanged?(true)
     }
@@ -79,16 +411,26 @@ final class HotKeyRecorderView: NSView {
         }
     }
 
-    private func endRecording() {
+    private func endRecording(notify: Bool = true) {
         guard isRecording || keyMonitor != nil else { return }
         isRecording = false
         validationError = nil
+        hasValidationError = false
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
-        needsDisplay = true
-        onRecordingChanged?(false)
+        setRecordingUI(false)
+        if notify { onRecordingChanged?(false) }
+    }
+
+    private func setRecordingUI(_ recording: Bool) {
+        keyPill.isHidden = recording
+        recordingPill.isHidden = !recording
+        cancelButton.isHidden = !recording
+        updateStatusDot()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 
     private func handleKey(_ event: NSEvent) {
@@ -99,17 +441,14 @@ final class HotKeyRecorderView: NSView {
         }
 
         validationError = nil
+        hasValidationError = false
         guard let newCombo = KeyCombo.from(event: event) else {
-            NSSound.beep()
-            validationError = "无法识别该按键"
-            needsDisplay = true
+            showValidationError("无法识别该按键")
             return
         }
 
         if let error = validate?(newCombo) {
-            NSSound.beep()
-            validationError = error
-            needsDisplay = true
+            showValidationError(error)
             return
         }
 
@@ -119,55 +458,72 @@ final class HotKeyRecorderView: NSView {
         window?.makeFirstResponder(nil)
     }
 
-    // MARK: - 绘制
+    private func showValidationError(_ message: String) {
+        NSSound.beep()
+        validationError = message
+        hasValidationError = true
+        recordingPill.setMessage(message, isError: true)
+        updateStatusDot()
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-
-        let tint: NSColor = validationError == nil ? .controlAccentColor : .systemOrange
-
-        if isRecording {
-            tint.withAlphaComponent(0.10).setFill()
-        } else {
-            NSColor.controlBackgroundColor.setFill()
+    private func rebuildBadges() {
+        for view in badgeStack.arrangedSubviews {
+            badgeStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
         }
-        path.fill()
-
-        if isRecording {
-            tint.setStroke()
-            path.lineWidth = 1.5
-        } else {
-            NSColor.separatorColor.setStroke()
-            path.lineWidth = 1
+        for part in combo.badgeParts {
+            badgeStack.addArrangedSubview(KeyCapView(text: part))
         }
-        path.stroke()
+        let configured = combo.isValid
+        badgeStack.isHidden = !configured
+        placeholder.isHidden = configured
+        clearButton.isHidden = !configured
+        updateStatusDot()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
 
-        let text: String
+    private var isDotBreathing: Bool {
+        stateDot.layer?.animation(forKey: "snapkit.dotBreathing") != nil
+    }
+
+    private func updateStatusDot() {
         let color: NSColor
-        if isRecording {
-            if let validationError {
-                text = validationError
-                color = .systemOrange
-            } else {
-                text = "按下快捷键…"
-                color = .controlAccentColor
-            }
+        if hasValidationError {
+            color = .systemOrange
+        } else if isRecording {
+            color = .systemGreen
+            startDotBreathing()
         } else {
-            text = combo.display
-            color = .labelColor
+            stopDotBreathing()
+            if !combo.isValid {
+                color = .tertiaryLabelColor
+            } else {
+                switch statusState {
+                case .some(.systemConflict), .some(.failed), .some(.noResponse):
+                    color = .systemRed
+                case .some(.registered), .none:
+                    color = .systemGreen
+                }
+            }
         }
+        stateDot.layer?.backgroundColor = color.cgColor
+        if hasValidationError { stopDotBreathing() }
+    }
 
-        let fontSize: CGFloat = text.count > 8 ? 10.5 : 12
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .medium),
-            .foregroundColor: color
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let origin = CGPoint(
-            x: bounds.midX - size.width / 2,
-            y: bounds.midY - size.height / 2
-        )
-        (text as NSString).draw(at: origin, withAttributes: attributes)
+    private func startDotBreathing() {
+        guard !isDotBreathing, let layer = stateDot.layer else { return }
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 1.0
+        animation.toValue = 0.35
+        animation.duration = 0.85
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(animation, forKey: "snapkit.dotBreathing")
+    }
+
+    private func stopDotBreathing() {
+        stateDot.layer?.removeAnimation(forKey: "snapkit.dotBreathing")
     }
 }
