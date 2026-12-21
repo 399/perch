@@ -137,7 +137,7 @@ enum Prefs {
 
     /// 截图完成之后是否自动写入剪贴板。
     static var language: AppLanguage {
-        get { AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .chinese }
+        get { AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .system }
         set { defaults.set(newValue.rawValue, forKey: Key.language) }
     }
 

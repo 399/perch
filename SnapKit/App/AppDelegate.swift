@@ -56,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showOnboarding() {
         if onboardingController == nil { onboardingController = OnboardingWindowController() }
+        onboardingController?.onHotKeyRefresh = { [weak self] in
+            guard let self, InputPermission.isGranted else { return }
+            self.registerHotKeys(showErrors: false)
+            self.beginHotKeyVerification()
+        }
         onboardingController?.showWindow(nil)
         onboardingController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

@@ -19,14 +19,17 @@ final class OnboardingWindowController: NSWindowController {
     private var pinRecorder: HotKeyRecorderView?
     private var loginSwitch = NSSwitch()
     private var saveLocationLabel = NSTextField(labelWithString: "桌面（默认）")
+    var onHotKeyRefresh: (() -> Void)?
 
     init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Perch"
         window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.isMovable = true
+        window.isMovableByWindowBackground = true
+        window.titlebarAppearsTransparent = false
+        window.titleVisibility = .visible
         window.backgroundColor = .clear
         window.isOpaque = false
         window.center()
@@ -74,12 +77,15 @@ final class OnboardingWindowController: NSWindowController {
         languageRow.orientation = .horizontal
         languageRow.spacing = 8
         languageRow.alignment = .centerY
+        let languageLabel = NSTextField(labelWithString: Localization.text("语言", "Language"))
+        languageLabel.textColor = .secondaryLabelColor
         languagePopup = NSPopUpButton()
         languagePopup.addItems(withTitles: AppLanguage.allCases.map(\.title))
         languagePopup.selectItem(at: AppLanguage.allCases.firstIndex(of: Prefs.language) ?? 0)
         languagePopup.target = self
         languagePopup.action = #selector(changeLanguage(_:))
         languageRow.addArrangedSubview(NSView())
+        languageRow.addArrangedSubview(languageLabel)
         languageRow.addArrangedSubview(languagePopup)
         languageRow.arrangedSubviews[0].setContentHuggingPriority(.defaultLow, for: .horizontal)
         languageRow.widthAnchor.constraint(equalToConstant: 644).isActive = true
@@ -139,6 +145,8 @@ final class OnboardingWindowController: NSWindowController {
 
     private func showPage(_ index: Int) {
         pageIndex = index
+        if index > 0 { languagePopup.isHidden = true }
+        else { languagePopup.isHidden = false }
         clearContent()
         switch index {
         case 0: buildWelcome()
@@ -148,7 +156,7 @@ final class OnboardingWindowController: NSWindowController {
         default: buildFinished()
         }
         previousButton.isHidden = index == 0
-        nextButton.title = index == pageCount - 1 ? "开始使用" : "下一步"
+        nextButton.title = index == pageCount - 1 ? localized("开始使用", "Get started") : localized("下一步", "Next")
         nextButton.image = index == pageCount - 1 ? nil : NSImage(systemSymbolName: "arrow.right", accessibilityDescription: nil)
         nextButton.imagePosition = .imageRight
         for (i, dot) in progressDots.enumerated() {
@@ -156,6 +164,10 @@ final class OnboardingWindowController: NSWindowController {
             dot.widthAnchor.constraint(equalToConstant: i == index ? 28 : 8).isActive = true
         }
         refreshPermissionState()
+    }
+
+    private func localized(_ chinese: String, _ english: String) -> String {
+        Localization.text(chinese, english)
     }
 
     private func title(_ text: String, subtitle: String) -> NSStackView {
@@ -187,12 +199,12 @@ final class OnboardingWindowController: NSWindowController {
         icon.widthAnchor.constraint(equalToConstant: 68).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 68).isActive = true
         stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(title("欢迎使用 PERCH", subtitle: "轻量化的原生 macOS 截图软件"))
+        stack.addArrangedSubview(title(localized("欢迎使用 PERCH", "Welcome to PERCH"), subtitle: localized("轻量化的原生 macOS 截图软件", "A lightweight native macOS screenshot app")))
         let features = [
-            ("轻量", "原生 macOS 开发，极低内存占用"),
-            ("截图", "快捷截图、快捷贴图以及快捷 OCR 识别"),
-            ("标注", "十余种标注功能，支持二次编辑"),
-            ("贴图", "任意图片或文本，随心贴放")
+            (localized("轻量", "Lightweight"), localized("原生 macOS 开发，极低内存占用", "Native macOS app with low memory use")),
+            (localized("截图", "Capture"), localized("快捷截图、快捷贴图以及快捷 OCR 识别", "Quick capture, pinning, and OCR")),
+            (localized("标注", "Annotate"), localized("十余种标注功能，支持二次编辑", "10+ tools with re-editing")),
+            (localized("贴图", "Pin"), localized("任意图片或文本，随心贴放", "Pin images or text anywhere"))
         ]
         let row = NSStackView()
         row.orientation = .horizontal
@@ -219,7 +231,7 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     private func buildScreenPermission() {
-        let stack = centeredStack(title("macOS 系统权限", subtitle: "Perch 的截图功能，需要“屏幕录制”权限"))
+        let stack = centeredStack(title(localized("macOS 系统权限", "macOS Permissions"), subtitle: localized("Perch 的截图功能，需要“屏幕录制”权限", "Perch needs Screen Recording permission to capture your screen.")))
         screenStatus.font = .systemFont(ofSize: 14, weight: .medium)
         screenButton.target = self
         screenButton.action = #selector(openScreenPermission)
@@ -233,26 +245,30 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     private func buildShortcuts() {
-        let stack = centeredStack(title("快捷键设置", subtitle: "先确认基础快捷键，Perch 才能随时响应截图、贴图和 OCR。"))
+        let stack = centeredStack(title(localized("快捷键设置", "Shortcut Setup"), subtitle: localized("先确认基础快捷键，Perch 才能随时响应截图、贴图和 OCR。", "Set up a basic shortcut so Perch can respond to capture, pinning, and OCR.")))
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 14
-        let label = NSTextField(labelWithString: "区域截图")
+        let label = NSTextField(labelWithString: localized("区域截图", "Region capture"))
         label.font = .systemFont(ofSize: 15, weight: .medium)
         regionRecorder = HotKeyRecorderView(combo: Prefs.regionHotKey)
-        regionRecorder?.onChange = { combo in Prefs.regionHotKey = combo }
+        regionRecorder?.onChange = { [weak self] combo in
+            Prefs.regionHotKey = combo
+            self?.onHotKeyRefresh?()
+        }
         regionRecorder?.onRecordingChanged = { _ in }
         row.addArrangedSubview(label)
         if let regionRecorder { row.addArrangedSubview(regionRecorder) }
         stack.addArrangedSubview(row)
         let inputRow = NSStackView(views: [inputStatus, inputButton])
+        inputStatus.setContentHuggingPriority(.required, for: .horizontal)
         inputRow.orientation = .horizontal
         inputRow.spacing = 12
         inputButton.target = self
         inputButton.action = #selector(openInputPermission)
         stack.addArrangedSubview(inputRow)
-        let hint = NSTextField(wrappingLabelWithString: "输入监控用于确认快捷键是否真正生效；未授权时仍可以先使用默认快捷键。")
+        let hint = NSTextField(wrappingLabelWithString: localized("输入监控用于确认快捷键是否真正生效；未授权时仍可以先使用默认快捷键。", "Input Monitoring verifies that shortcuts actually work. You can continue with the default shortcut without it."))
         hint.font = .systemFont(ofSize: 12)
         hint.textColor = .secondaryLabelColor
         hint.alignment = .center
@@ -263,16 +279,16 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     private func buildPersonalization() {
-        let stack = centeredStack(title("个性化设置", subtitle: "让 Perch 更好用，后续也可以在设置中调整。"))
+        let stack = centeredStack(title(localized("个性化设置", "Personalize Perch"), subtitle: localized("让 Perch 更好用，后续也可以在设置中调整。", "Make Perch work better for you. You can change these settings later.")))
         loginSwitch = NSSwitch()
         loginSwitch.state = Prefs.launchAtLogin ? .on : .off
         loginSwitch.target = self
         loginSwitch.action = #selector(toggleLogin(_:))
-        stack.addArrangedSubview(formRow("登录启动", loginSwitch))
+        stack.addArrangedSubview(formRow(localized("登录启动", "Launch at login"), loginSwitch))
         saveLocationLabel.font = .systemFont(ofSize: 13)
         let choose = NSButton(title: "选择位置", target: self, action: #selector(chooseSaveLocation))
-        stack.addArrangedSubview(formRow("保存位置", NSStackView(views: [saveLocationLabel, choose])))
-        let pinRow = formRow("快捷贴图", HotKeyRecorderView(combo: Prefs.pinHotKey))
+        stack.addArrangedSubview(formRow(localized("保存位置", "Save location"), NSStackView(views: [saveLocationLabel, choose])))
+        let pinRow = formRow(localized("快捷贴图", "Quick pin"), HotKeyRecorderView(combo: Prefs.pinHotKey))
         stack.addArrangedSubview(pinRow)
         contentStack.addSubview(stack)
         stack.frame = contentStack.bounds
@@ -280,29 +296,29 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     private func buildFinished() {
-        let stack = centeredStack(title("初始化完成", subtitle: "Perch 已准备好，开始把截图变成你的工作素材。"))
+        let stack = centeredStack(title(localized("初始化完成", "All set"), subtitle: localized("Perch 已准备好，开始把截图变成你的工作素材。", "Perch is ready. Start turning screenshots into useful work materials.")))
         let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage(named: NSImage.applicationIconName)!)
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.widthAnchor.constraint(equalToConstant: 84).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 84).isActive = true
         stack.insertArrangedSubview(icon, at: 0)
+        contentStack.addSubview(stack)
+        stack.frame = contentStack.bounds
+        stack.autoresizingMask = [.width, .height]
         let emitter = CAEmitterLayer()
         emitter.emitterShape = .line
-        emitter.emitterPosition = CGPoint(x: 322, y: 72)
-        emitter.emitterSize = CGSize(width: 560, height: 2)
+        emitter.emitterPosition = CGPoint(x: contentStack.bounds.midX, y: contentStack.bounds.maxY - 22)
+        emitter.emitterSize = CGSize(width: contentStack.bounds.width - 40, height: 2)
         emitter.birthRate = 1
-        emitter.lifetime = 1.8
+        emitter.lifetime = 2.2
         emitter.emitterCells = [confettiCell(color: .systemBlue), confettiCell(color: .systemOrange), confettiCell(color: .systemGreen)]
         contentStack.wantsLayer = true
         contentStack.layer?.addSublayer(emitter)
         emitter.beginTime = CACurrentMediaTime()
-        emitter.birthRate = 0
-        emitter.setValue(14.0, forKeyPath: "emitterCells.birthRate")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { emitter.birthRate = 0 }
-        contentStack.addSubview(stack)
-        stack.frame = contentStack.bounds
-        stack.autoresizingMask = [.width, .height]
+        emitter.setValue(24.0, forKeyPath: "emitterCells.birthRate")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { emitter.birthRate = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { emitter.removeFromSuperlayer() }
     }
 
     private func confettiCell(color: NSColor) -> CAEmitterCell {
@@ -349,12 +365,13 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     private func refreshPermissionState() {
+        onHotKeyRefresh?()
         let screenGranted = ScreenPermission.isGranted
         let inputGranted = InputPermission.isGranted
-        screenStatus.stringValue = screenGranted ? "屏幕录制：已授权" : "屏幕录制：未授权"
+        screenStatus.stringValue = screenGranted ? localized("屏幕录制：已授权", "Screen Recording: Granted") : localized("屏幕录制：未授权", "Screen Recording: Not granted")
         screenStatus.textColor = screenGranted ? .systemGreen : .systemRed
         screenButton.isHidden = screenGranted
-        inputStatus.stringValue = inputGranted ? "输入监控：已授权" : "输入监控：未授权"
+        inputStatus.stringValue = inputGranted ? localized("输入监控：已授权", "Input Monitoring: Granted") : localized("输入监控：未授权", "Input Monitoring: Not granted")
         inputStatus.textColor = inputGranted ? .systemGreen : .systemRed
         inputButton.isHidden = inputGranted
         if pageIndex == 1 { nextButton.isEnabled = screenGranted }
@@ -374,12 +391,23 @@ final class OnboardingWindowController: NSWindowController {
 
     @objc private func nextPage() {
         if pageIndex == 1 && !ScreenPermission.isGranted { return }
+        if pageIndex == 2 {
+            let combo = Prefs.regionHotKey
+            guard combo.isValid else {
+                let alert = NSAlert()
+                alert.messageText = localized("请先设置区域截图快捷键", "Set a region capture shortcut first")
+                alert.informativeText = localized("区域截图快捷键是完成初始化所需的基础设置。", "A region capture shortcut is required to finish setup.")
+                alert.addButton(withTitle: localized("好", "OK"))
+                alert.runModal()
+                return
+            }
+        }
         if pageIndex == 2 && !InputPermission.isGranted {
             let alert = NSAlert()
-            alert.messageText = "输入监控尚未授权"
-            alert.informativeText = "您未授权输入监控权限，无法确认按键生效。"
-            alert.addButton(withTitle: "去授权")
-            alert.addButton(withTitle: "没事，先跳过")
+            alert.messageText = localized("输入监控尚未授权", "Input Monitoring is not authorized")
+            alert.informativeText = localized("您未授权输入监控权限，无法确认按键生效。", "Without Input Monitoring, Perch cannot confirm that the shortcut works.")
+            alert.addButton(withTitle: localized("去授权", "Authorize"))
+            alert.addButton(withTitle: localized("没事，先跳过", "Skip for now"))
             alert.alertStyle = .informational
             let result = alert.runModal()
             if result == .alertFirstButtonReturn { InputPermission.openSystemSettings(); return }
