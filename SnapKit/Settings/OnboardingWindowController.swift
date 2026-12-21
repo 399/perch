@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 
 @MainActor
-final class OnboardingWindowController: NSWindowController {
+final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private let pageCount = 5
     private var pageIndex = 0
     private var contentStack = NSView()
@@ -19,20 +19,24 @@ final class OnboardingWindowController: NSWindowController {
     private var pinRecorder: HotKeyRecorderView?
     private var loginSwitch = NSSwitch()
     private var saveLocationLabel = NSTextField(labelWithString: "桌面（默认）")
+    private var languageLabel = NSTextField(labelWithString: "")
+    private var screenGuidePanel: NSPanel?
     var onHotKeyRefresh: (() -> Void)?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520), styleMask: [.borderless, .closable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Perch"
         window.isReleasedWhenClosed = false
         window.isMovable = true
         window.isMovableByWindowBackground = true
-        window.titlebarAppearsTransparent = false
-        window.titleVisibility = .visible
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.standardWindowButton(.closeButton)?.isHidden = true
         window.backgroundColor = .clear
         window.isOpaque = false
         window.center()
+        window.delegate = self
         buildShell()
         showPage(0)
         startPermissionRefresh()
@@ -55,9 +59,18 @@ final class OnboardingWindowController: NSWindowController {
         effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         effect.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(effect)
+        let closeButton = NSButton(image: TablerIcon.close.image(pointSize: 14) ?? NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)!, target: self, action: #selector(closeOnboarding))
+        closeButton.isBordered = false
+        closeButton.contentTintColor = NSColor.secondaryLabelColor
+        closeButton.toolTip = localized("关闭引导", "Close onboarding")
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(closeButton)
         NSLayoutConstraint.activate([
             effect.topAnchor.constraint(equalTo: content.topAnchor), effect.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            effect.trailingAnchor.constraint(equalTo: content.trailingAnchor), effect.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            effect.trailingAnchor.constraint(equalTo: content.trailingAnchor), effect.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            closeButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            closeButton.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            closeButton.widthAnchor.constraint(equalToConstant: 22), closeButton.heightAnchor.constraint(equalToConstant: 22)
         ])
 
         let root = NSStackView()
@@ -77,7 +90,7 @@ final class OnboardingWindowController: NSWindowController {
         languageRow.orientation = .horizontal
         languageRow.spacing = 8
         languageRow.alignment = .centerY
-        let languageLabel = NSTextField(labelWithString: Localization.text("语言", "Language"))
+        languageLabel = NSTextField(labelWithString: Localization.text("语言", "Language"))
         languageLabel.textColor = .secondaryLabelColor
         languagePopup = NSPopUpButton()
         languagePopup.addItems(withTitles: AppLanguage.allCases.map(\.title))
@@ -145,8 +158,9 @@ final class OnboardingWindowController: NSWindowController {
 
     private func showPage(_ index: Int) {
         pageIndex = index
-        if index > 0 { languagePopup.isHidden = true }
-        else { languagePopup.isHidden = false }
+        let showLanguage = index == 0
+        languagePopup.isHidden = !showLanguage
+        languageLabel.isHidden = !showLanguage
         clearContent()
         switch index {
         case 0: buildWelcome()
@@ -367,6 +381,7 @@ final class OnboardingWindowController: NSWindowController {
     private func refreshPermissionState() {
         onHotKeyRefresh?()
         let screenGranted = ScreenPermission.isGranted
+        if screenGranted { screenGuidePanel?.close(); screenGuidePanel = nil }
         let inputGranted = InputPermission.isGranted
         screenStatus.stringValue = screenGranted ? localized("屏幕录制：已授权", "Screen Recording: Granted") : localized("屏幕录制：未授权", "Screen Recording: Not granted")
         screenStatus.textColor = screenGranted ? .systemGreen : .systemRed
@@ -375,6 +390,11 @@ final class OnboardingWindowController: NSWindowController {
         inputStatus.textColor = inputGranted ? .systemGreen : .systemRed
         inputButton.isHidden = inputGranted
         if pageIndex == 1 { nextButton.isEnabled = screenGranted }
+        if pageIndex == 2 {
+            let valid = Prefs.regionHotKey.isValid
+            nextButton.isEnabled = valid
+            regionRecorder?.setStatus(valid && InputPermission.isGranted ? .verified : .permissionRequired)
+        }
     }
 
     @objc private func changeLanguage(_ sender: NSPopUpButton) {
@@ -384,24 +404,45 @@ final class OnboardingWindowController: NSWindowController {
         showPage(pageIndex)
     }
 
-    @objc private func openScreenPermission() { ScreenPermission.openSystemSettings() }
+    @objc private func openScreenPermission() {
+        ScreenPermission.openSystemSettings()
+        showScreenGuidePanel()
+    }
+
+    private func showScreenGuidePanel() {
+        screenGuidePanel?.close()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 250, height: 86), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.level = .floating
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        let view = NSVisualEffectView(frame: panel.contentView?.bounds ?? .zero)
+        view.material = .popover
+        view.state = .active
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 16
+        view.autoresizingMask = [.width, .height]
+        let label = NSTextField(wrappingLabelWithString: localized("请在系统设置中找到 Perch，打开“屏幕录制”开关。授权成功后此提示会自动关闭。", "Find Perch in System Settings and enable Screen Recording. This guide closes after authorization."))
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .labelColor
+        label.maximumNumberOfLines = 0
+        label.frame = view.bounds.insetBy(dx: 16, dy: 12)
+        label.autoresizingMask = [.width, .height]
+        view.addSubview(label)
+        panel.contentView?.addSubview(view)
+        if let window {
+            panel.setFrameOrigin(NSPoint(x: window.frame.maxX + 12, y: window.frame.maxY - panel.frame.height))
+        }
+        panel.orderFrontRegardless()
+        screenGuidePanel = panel
+    }
     @objc private func openInputPermission() { InputPermission.openSystemSettings() }
 
     @objc private func previous() { showPage(max(0, pageIndex - 1)) }
 
     @objc private func nextPage() {
         if pageIndex == 1 && !ScreenPermission.isGranted { return }
-        if pageIndex == 2 {
-            let combo = Prefs.regionHotKey
-            guard combo.isValid else {
-                let alert = NSAlert()
-                alert.messageText = localized("请先设置区域截图快捷键", "Set a region capture shortcut first")
-                alert.informativeText = localized("区域截图快捷键是完成初始化所需的基础设置。", "A region capture shortcut is required to finish setup.")
-                alert.addButton(withTitle: localized("好", "OK"))
-                alert.runModal()
-                return
-            }
-        }
         if pageIndex == 2 && !InputPermission.isGranted {
             let alert = NSAlert()
             alert.messageText = localized("输入监控尚未授权", "Input Monitoring is not authorized")
@@ -430,10 +471,25 @@ final class OnboardingWindowController: NSWindowController {
         }
     }
 
+    @objc private func closeOnboarding() {
+        timer?.invalidate()
+        timer = nil
+        screenGuidePanel?.close()
+        screenGuidePanel = nil
+        NSApp.terminate(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard pageIndex < pageCount - 1 else { return }
+        closeOnboarding()
+    }
+
     private func finish() {
         Prefs.didOnboard = true
         timer?.invalidate()
         timer = nil
+        screenGuidePanel?.close()
+        screenGuidePanel = nil
         close()
     }
 }
