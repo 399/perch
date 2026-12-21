@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         private var statusItem: NSStatusItem?
     private let coordinator = CaptureCoordinator()
     private var settingsController: SettingsWindowController?
+    private var onboardingController: OnboardingWindowController?
     private var fastCaptureItem: NSMenuItem?
     private var isRecordingHotKey = false
     private var hotKeyStates: [HotKeySlot: HotKeyState] = [:]
@@ -46,13 +47,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self else { return }
-            self.requestPermissionIfNeeded()
-            // Dock 模式下启动没有窗口会让人以为没启动，直接把设置窗口带出来。
-            if Prefs.showDockIcon, ScreenPermission.isGranted {
-                self.showSettings()
-            }
+            // 首次启动权限由 onboarding 第 2 步引导，不在应用启动时自动弹系统授权。
+            // 开发阶段每次启动展示 onboarding，流程定稿后再恢复为 Prefs.didOnboard 判断。
+            self.showOnboarding()
             // ToolbarTuning.shared.show()
         }
+    }
+
+    private func showOnboarding() {
+        if onboardingController == nil { onboardingController = OnboardingWindowController() }
+        onboardingController?.showWindow(nil)
+        onboardingController?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: - 主菜单与 Dock
