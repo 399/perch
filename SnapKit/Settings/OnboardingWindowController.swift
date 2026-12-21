@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import CoreGraphics
 
 @MainActor
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
@@ -21,6 +22,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var saveLocationLabel = NSTextField(labelWithString: "桌面（默认）")
     private var languageLabel = NSTextField(labelWithString: "")
     private var screenGuidePanel: NSPanel?
+    private var screenGuideTimer: Timer?
     var onHotKeyRefresh: (() -> Void)?
 
     init() {
@@ -59,9 +61,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         effect.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(effect)
-        let closeButton = NSButton(image: TablerIcon.close.image(pointSize: 14) ?? NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)!, target: self, action: #selector(closeOnboarding))
-        closeButton.isBordered = false
-        closeButton.contentTintColor = NSColor.secondaryLabelColor
+        let closeButton = OnboardingIconButton(image: TablerIcon.close.image(pointSize: 14) ?? NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)!, target: self, action: #selector(closeOnboarding))
         closeButton.toolTip = localized("关闭引导", "Close onboarding")
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(closeButton)
@@ -144,6 +144,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         }
 
         nextButton.bezelStyle = .rounded
+        nextButton.isBordered = true
         nextButton.keyEquivalent = "\r"
         nextButton.target = self
         nextButton.action = #selector(nextPage)
@@ -381,7 +382,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private func refreshPermissionState() {
         onHotKeyRefresh?()
         let screenGranted = ScreenPermission.isGranted
-        if screenGranted { screenGuidePanel?.close(); screenGuidePanel = nil }
+        if screenGranted { screenGuideTimer?.invalidate(); screenGuideTimer = nil; screenGuidePanel?.close(); screenGuidePanel = nil }
         let inputGranted = InputPermission.isGranted
         screenStatus.stringValue = screenGranted ? localized("屏幕录制：已授权", "Screen Recording: Granted") : localized("屏幕录制：未授权", "Screen Recording: Not granted")
         screenStatus.textColor = screenGranted ? .systemGreen : .systemRed
@@ -390,6 +391,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         inputStatus.textColor = inputGranted ? .systemGreen : .systemRed
         inputButton.isHidden = inputGranted
         if pageIndex == 1 { nextButton.isEnabled = screenGranted }
+        if pageIndex != 1 && pageIndex != 2 { nextButton.isEnabled = true }
         if pageIndex == 2 {
             let valid = Prefs.regionHotKey.isValid
             nextButton.isEnabled = valid
@@ -411,7 +413,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     private func showScreenGuidePanel() {
         screenGuidePanel?.close()
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 250, height: 86), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        screenGuideTimer?.invalidate()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 310, height: 126), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .floating
@@ -423,12 +426,23 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         view.wantsLayer = true
         view.layer?.cornerRadius = 16
         view.autoresizingMask = [.width, .height]
-        let label = NSTextField(wrappingLabelWithString: localized("请在系统设置中找到 Perch，打开“屏幕录制”开关。授权成功后此提示会自动关闭。", "Find Perch in System Settings and enable Screen Recording. This guide closes after authorization."))
-        label.font = .systemFont(ofSize: 12)
+        let label = NSTextField(wrappingLabelWithString: localized("将 Perch 拖入系统设置的列表中，然后打开“屏幕录制”。", "Drag Perch into the System Settings list, then enable Screen Recording."))
+        label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
         label.maximumNumberOfLines = 0
-        label.frame = view.bounds.insetBy(dx: 16, dy: 12)
-        label.autoresizingMask = [.width, .height]
+        label.frame = NSRect(x: 16, y: 58, width: 278, height: 54)
+        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage(named: NSImage.applicationIconName)!)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.frame = NSRect(x: 18, y: 16, width: 34, height: 34)
+        let arrow = NSTextField(labelWithString: "→")
+        arrow.font = .systemFont(ofSize: 24, weight: .light)
+        arrow.frame = NSRect(x: 132, y: 18, width: 30, height: 30)
+        let settings = NSImageView(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil) ?? NSImage())
+        settings.contentTintColor = NSColor.secondaryLabelColor
+        settings.frame = NSRect(x: 250, y: 19, width: 30, height: 30)
+        view.addSubview(icon)
+        view.addSubview(arrow)
+        view.addSubview(settings)
         view.addSubview(label)
         panel.contentView?.addSubview(view)
         if let window {
@@ -436,6 +450,28 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         }
         panel.orderFrontRegardless()
         screenGuidePanel = panel
+        screenGuideTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self, weak panel] _ in
+            guard let self, let panel else { return }
+            guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.systempreferences" }), app.isActive else {
+                panel.orderOut(nil)
+                return
+            }
+            let windows = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]) ?? []
+            let settingsBounds = windows.compactMap { info -> CGRect? in
+                guard let owner = info["kCGWindowOwnerName"] as? String,
+                      ["System Settings", "系统设置", "System Preferences"].contains(owner),
+                      let bounds = info["kCGWindowBounds"] as? [String: Any],
+                      let x = bounds["X"] as? CGFloat, let y = bounds["Y"] as? CGFloat,
+                      let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat else { return nil }
+                return CGRect(x: x, y: y, width: w, height: h)
+            }.first
+            if let settingsBounds {
+                let screenHeight = NSScreen.screens.first?.frame.height ?? 900
+                panel.setFrameOrigin(NSPoint(x: settingsBounds.maxX + 12, y: screenHeight - settingsBounds.maxY + 20))
+            } else if let ownWindow = self.window {
+                panel.setFrameOrigin(NSPoint(x: ownWindow.frame.maxX + 12, y: ownWindow.frame.maxY - panel.frame.height))
+            }
+        }
     }
     @objc private func openInputPermission() { InputPermission.openSystemSettings() }
 
@@ -474,6 +510,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     @objc private func closeOnboarding() {
         timer?.invalidate()
         timer = nil
+        screenGuideTimer?.invalidate()
+        screenGuideTimer = nil
         screenGuidePanel?.close()
         screenGuidePanel = nil
         NSApp.terminate(nil)
@@ -488,6 +526,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         Prefs.didOnboard = true
         timer?.invalidate()
         timer = nil
+        screenGuideTimer?.invalidate()
+        screenGuideTimer = nil
         screenGuidePanel?.close()
         screenGuidePanel = nil
         close()
