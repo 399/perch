@@ -1,12 +1,12 @@
-# SnapKit 开发进度
+# Perch 开发进度
 
-> 当前版本：**0.2.0**  
+> 当前版本：**1.0.0**
 > 更新时间：**2026-12-15**  
 > 详细变更记录见 [CHANGELOG.md](CHANGELOG.md)，功能与技术框架见 [README.md](README.md)。
 
 ## 总体状态
 
-SnapKit 已形成可用的原生 macOS 截图工具闭环：
+Perch 已形成可用的原生 macOS 截图工具闭环：
 
 **菜单栏启动 → 区域/窗口/全屏截图 → 原位标注 → 复制/保存/OCR/贴图**
 
@@ -61,7 +61,7 @@ SnapKit 已形成可用的原生 macOS 截图工具闭环：
 ### 工程质量
 
 - 原生 Swift + AppKit + ScreenCaptureKit + CoreImage，无第三方运行时依赖
-- 固定本地代码签名 `SnapKit Local Signing`
+- 固定本地代码签名 `Perch Local Signing`
 - 设置页/工具条/标注均有快照或行为自检
 - README、CHANGELOG、`docs/REFERENCES.md` 与代码同步维护
 
@@ -77,7 +77,7 @@ SnapKit 已形成可用的原生 macOS 截图工具闭环：
 
 ## 当前验证
 
-在安装后的 `/Applications/SnapKit.app` 上执行：
+在安装后的 `/Applications/Perch.app` 上执行：
 
 ```text
 --settings-test            OK

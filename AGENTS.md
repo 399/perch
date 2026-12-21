@@ -1,4 +1,4 @@
-# SnapKit project rules
+# Perch project rules
 
 ## Icons
 
@@ -7,7 +7,7 @@
 - Tool mapping in `AnnotationTool.tablerIcon`: `select→pointer-2`, `rectangle→square`, `ellipse→circle`, `line→slash`, `arrow→arrow-up-right`, `pen→pencil`, `highlighter→highlight`, `text→letter-a`, `mosaic→grain`.
 - Color rules: every icon uses `labelColor` by default; only close is `systemRed`, and undo/redo switch between `labelColor` and `tertiaryLabelColor` based on availability. The active tool is indicated by background only — never recolor icons for state.
 - Other icons: OCR `text-recognition`, undo `arrow-back-up`, redo `arrow-forward-up`, save `device-floppy`, copy `copy`, close `x`, menu bar `screenshot`.
-- To add an icon: pick the outline icon on <https://tabler.io/icons>, copy its `<path d="...">` entries (skip the `stroke="none"` placeholder path), add a case, then run `./.build/release/SnapKit --icon-test` and inspect `/tmp/snapkit-icons.png`.
+- To add an icon: pick the outline icon on <https://tabler.io/icons>, copy its `<path d="...">` entries (skip the `stroke="none"` placeholder path), add a case, then run `./.build/release/Perch --icon-test` and inspect `/tmp/snapkit-icons.png`.
 - If Tabler genuinely lacks the semantic, choose the closest Tabler synonym first; discuss a second library with the user only if that fails.
 
 ## Other conventions

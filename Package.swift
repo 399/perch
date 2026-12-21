@@ -2,14 +2,14 @@
 import PackageDescription
 
 let package = Package(
-    name: "SnapKit",
+    name: "Perch",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "SnapKit", targets: ["SnapKit"])
+        .executable(name: "Perch", targets: ["Perch"])
     ],
     targets: [
         .executableTarget(
-            name: "SnapKit",
+            name: "Perch",
             path: "SnapKit",
             // 旧独立窗口编辑器仅保留源码；实际编辑入口为 InlineEditorController。
             exclude: [

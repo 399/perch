@@ -1,63 +1,14 @@
 import AppKit
 
 func drawIcon(size s: CGFloat) {
-    let inset = s * 0.03125
-    let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let base = NSBezierPath(roundedRect: rect, xRadius: s * 0.215, yRadius: s * 0.215)
-
-    let gradient = NSGradient(colors: [
-        NSColor(calibratedRed: 0.32, green: 0.58, blue: 1.0, alpha: 1),
-        NSColor(calibratedRed: 0.06, green: 0.25, blue: 0.68, alpha: 1)
-    ])!
-    gradient.draw(in: base, angle: -90)
-
-    NSColor.white.withAlphaComponent(0.16).setStroke()
-    base.lineWidth = max(1, s * 0.008)
-    base.stroke()
-
-    NSColor.white.setStroke()
-
-    let bracketInset = s * 0.243
-    let field = NSRect(
-        x: bracketInset,
-        y: bracketInset,
-        width: s - bracketInset * 2,
-        height: s - bracketInset * 2
-    )
-    let len = s * 0.145
-    let lineWidth = max(1.5, s * 0.060)
-
-    let path = NSBezierPath()
-    path.lineWidth = lineWidth
-    path.lineCapStyle = .round
-    path.lineJoinStyle = .round
-
-    path.move(to: NSPoint(x: field.minX, y: field.maxY - len))
-    path.line(to: NSPoint(x: field.minX, y: field.maxY))
-    path.line(to: NSPoint(x: field.minX + len, y: field.maxY))
-
-    path.move(to: NSPoint(x: field.maxX - len, y: field.maxY))
-    path.line(to: NSPoint(x: field.maxX, y: field.maxY))
-    path.line(to: NSPoint(x: field.maxX, y: field.maxY - len))
-
-    path.move(to: NSPoint(x: field.minX, y: field.minY + len))
-    path.line(to: NSPoint(x: field.minX, y: field.minY))
-    path.line(to: NSPoint(x: field.minX + len, y: field.minY))
-
-    path.move(to: NSPoint(x: field.maxX - len, y: field.minY))
-    path.line(to: NSPoint(x: field.maxX, y: field.minY))
-    path.line(to: NSPoint(x: field.maxX, y: field.minY + len))
-    path.stroke()
-
-    let radius = s * 0.115
-    let circle = NSBezierPath(ovalIn: NSRect(
-        x: s / 2 - radius,
-        y: s / 2 - radius,
-        width: radius * 2,
-        height: radius * 2
-    ))
-    circle.lineWidth = max(1.5, s * 0.050)
-    circle.stroke()
+    guard let source = NSImage(contentsOfFile: "Resources/AppIcon-1024.png") else {
+        fputs("missing Resources/AppIcon-1024.png\\n", stderr)
+        return
+    }
+    source.draw(in: NSRect(x: 0, y: 0, width: s, height: s),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1)
 }
 
 func makeRep(pixels: Int) -> NSBitmapImageRep? {
@@ -81,7 +32,7 @@ func makeRep(pixels: Int) -> NSBitmapImageRep? {
     return rep
 }
 
-let outDir = URL(fileURLWithPath: "/tmp/SnapKit.iconset")
+let outDir = URL(fileURLWithPath: "/tmp/Perch.iconset")
 try? FileManager.default.removeItem(at: outDir)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
