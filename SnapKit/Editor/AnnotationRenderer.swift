@@ -11,15 +11,21 @@ enum AnnotationRenderer {
         imageSize: CGSize,
         scale: CGFloat
     ) {
-        for annotation in annotations {
-            draw(annotation, in: ctx, source: source, imageSize: imageSize, scale: scale)
+        // 每次重绘只保留本轮已算出的滤镜区域，重叠时直接复用，不递归重算。
+        var patches: [Int: CGImage] = [:]
+        for (index, annotation) in annotations.enumerated() {
+            if annotation.tool == .mosaic {
+                patches[index] = filteredRegion(annotation, source: source, imageSize: imageSize,
+                    previous: annotations.prefix(index), patches: patches, scale: scale)
+            }
+            paint(annotation, patch: patches[index], in: ctx, imageSize: imageSize, scale: scale)
         }
     }
 
-    static func draw(
+    private static func paint(
         _ annotation: Annotation,
+        patch: CGImage?,
         in ctx: CGContext,
-        source: CGImage,
         imageSize: CGSize,
         scale: CGFloat
     ) {
@@ -47,7 +53,15 @@ enum AnnotationRenderer {
         case .text:
             drawText(annotation, in: ctx, color: color, scale: scale)
         case .mosaic:
-            drawMosaic(annotation, in: ctx, source: source, imageSize: imageSize, scale: scale)
+            guard let patch else { return }
+            let rect = annotation.rect.intersection(CGRect(origin: .zero, size: imageSize))
+            ctx.saveGState()
+            ctx.clip(to: rect)
+            // 已含原图和先前标注，透明背景也必须替换而非叠加。
+            ctx.setBlendMode(.copy)
+            if annotation.mosaicStyle == .mosaic { ctx.interpolationQuality = .none }
+            ctx.draw(patch, in: rect)
+            ctx.restoreGState()
         }
     }
 
@@ -224,46 +238,37 @@ enum AnnotationRenderer {
 
     private static let ciContext = CIContext(options: [.cacheIntermediates: false])
 
-    private static func drawMosaic(
-        _ annotation: Annotation,
-        in ctx: CGContext,
-        source: CGImage,
-        imageSize: CGSize,
-        scale: CGFloat
-    ) {
-        let rect = annotation.rect
-        guard rect.width >= 2, rect.height >= 2 else { return }
-
-        let clipped = rect.intersection(CGRect(origin: .zero, size: imageSize))
-        guard clipped.width >= 2, clipped.height >= 2 else { return }
-
-        // CGImage.cropping 使用左上原点，这里把左下坐标翻过去。
-        let cropRect = CGRect(
-            x: clipped.minX,
-            y: imageSize.height - clipped.maxY,
-            width: clipped.width,
-            height: clipped.height
-        ).integral
-        guard let cropped = source.cropping(to: cropRect) else { return }
-
-        let density = min(max(annotation.mosaicDensity, 0.05), 1)
-        switch annotation.mosaicStyle {
-        case .mosaic:
-            drawPixelated(cropped, in: ctx, rect: clipped, density: density)
-        case .gaussian:
-            guard drawGaussian(cropped, in: ctx, rect: clipped, density: density) else {
-                drawPixelated(cropped, in: ctx, rect: clipped, density: density)
-                return
+    private static func filteredRegion(
+        _ annotation: Annotation, source: CGImage, imageSize: CGSize,
+        previous: ArraySlice<Annotation>, patches: [Int: CGImage], scale: CGFloat
+    ) -> CGImage? {
+        let rect = annotation.rect.intersection(CGRect(origin: .zero, size: imageSize))
+        guard rect.width >= 2, rect.height >= 2 else { return nil }
+        let region = rect.integral
+        let crop = CGRect(x: region.minX, y: imageSize.height - region.maxY,
+                          width: region.width, height: region.height)
+        guard var input = source.cropping(to: crop) else { return nil }
+        if previous.contains(where: { $0.tool != .mosaic || $0.rect.intersects(region) }) {
+            // 按原图像素、左下原点合成局部画面，不把选框、工具条或控制点带入滤镜。
+            guard let local = CGContext(data: nil, width: input.width, height: input.height,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            local.translateBy(x: -region.minX, y: -region.minY)
+            local.draw(input, in: region)
+            for i in previous.indices {
+                paint(previous[i], patch: patches[i], in: local, imageSize: imageSize, scale: scale)
             }
+            guard let composite = local.makeImage() else { return nil }
+            input = composite
         }
+        let density = min(max(annotation.mosaicDensity, 0.05), 1)
+        if annotation.mosaicStyle == .gaussian, let blurred = gaussian(input, density: density) {
+            return blurred
+        }
+        return pixelated(input, rect: rect, density: density)
     }
 
-    private static func drawPixelated(
-        _ cropped: CGImage,
-        in ctx: CGContext,
-        rect: CGRect,
-        density: CGFloat
-    ) {
+    private static func pixelated(_ cropped: CGImage, rect: CGRect, density: CGFloat) -> CGImage? {
         let block = max(3, 6 + density * 30)
         let smallWidth = max(1, Int((rect.width / block).rounded()))
         let smallHeight = max(1, Int((rect.height / block).rounded()))
@@ -276,37 +281,20 @@ enum AnnotationRenderer {
             bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return }
+        ) else { return nil }
 
         smallCtx.interpolationQuality = .none
         smallCtx.draw(cropped, in: CGRect(x: 0, y: 0, width: smallWidth, height: smallHeight))
-        guard let smallImage = smallCtx.makeImage() else { return }
-
-        ctx.saveGState()
-        ctx.clip(to: rect)
-        ctx.interpolationQuality = .none
-        ctx.draw(smallImage, in: rect)
-        ctx.restoreGState()
+        return smallCtx.makeImage()
     }
 
-    private static func drawGaussian(
-        _ cropped: CGImage,
-        in ctx: CGContext,
-        rect: CGRect,
-        density: CGFloat
-    ) -> Bool {
+    private static func gaussian(_ cropped: CGImage, density: CGFloat) -> CGImage? {
         let input = CIImage(cgImage: cropped).clampedToExtent()
-        guard let filter = CIFilter(name: "CIGaussianBlur") else { return false }
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
         filter.setValue(input, forKey: kCIInputImageKey)
         filter.setValue(3 + density * 26, forKey: kCIInputRadiusKey)
         let extent = CGRect(origin: .zero, size: CGSize(width: cropped.width, height: cropped.height))
-        guard let output = filter.outputImage?.cropped(to: extent),
-              let blurred = ciContext.createCGImage(output, from: extent) else { return false }
-
-        ctx.saveGState()
-        ctx.clip(to: rect)
-        ctx.draw(blurred, in: rect)
-        ctx.restoreGState()
-        return true
+        guard let output = filter.outputImage?.cropped(to: extent) else { return nil }
+        return ciContext.createCGImage(output, from: extent)
     }
 }

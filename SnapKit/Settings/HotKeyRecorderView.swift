@@ -170,7 +170,7 @@ private final class RecordingPillView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            widthAnchor.constraint(equalTo: label.widthAnchor, constant: 24),
             heightAnchor.constraint(equalToConstant: 32),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
@@ -191,7 +191,7 @@ private final class RecordingPillView: NSView {
 
     func setMessage(_ text: String, isError: Bool) {
         label.stringValue = text
-        label.textColor = isError ? .systemOrange : SettingsTheme.secondaryText
+        label.textColor = SettingsTheme.secondaryText
     }
 
     private func updateColors() {
@@ -267,6 +267,8 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
             pillContent.trailingAnchor.constraint(equalTo: keyPill.trailingAnchor, constant: -6),
             pillContent.centerYAnchor.constraint(equalTo: keyPill.centerYAnchor)
         ])
+        keyPill.setContentHuggingPriority(.required, for: .horizontal)
+        keyPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let keyClick = NSClickGestureRecognizer(target: self, action: #selector(keyPillClicked(_:)))
         keyClick.delegate = self
@@ -304,8 +306,8 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var intrinsicContentSize: NSSize {
-        let size = contentStack.fittingSize
-        return NSSize(width: max(size.width, 92), height: 32)
+        let width = contentStack.fittingSize.width
+        return NSSize(width: ceil(width), height: 32)
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -340,7 +342,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         endRecording(notify: false)
     }
 
-    /// 状态点颜色，对应 demo 的 `.state-dot`（绿/红/灰）。
+    /// 状态点颜色：灰=未设置，绿=可用，红=异常。
     func setStatus(_ state: HotKeyState?) {
         statusState = state
         updateStatusDot()
@@ -487,7 +489,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     private func updateStatusDot() {
         let color: NSColor
         if hasValidationError {
-            color = .systemOrange
+            color = .systemRed
         } else if isRecording {
             color = .systemGreen
             startDotBreathing()
@@ -497,9 +499,9 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
                 color = .tertiaryLabelColor
             } else {
                 switch statusState {
-                case .some(.systemConflict), .some(.failed), .some(.noResponse):
+                case .some(.systemConflict), .some(.failed), .some(.noResponse), .some(.awaitingVerification), .some(.permissionRequired):
                     color = .systemRed
-                case .some(.registered), .none:
+                case .some(.registered), .some(.verified), .none:
                     color = .systemGreen
                 }
             }

@@ -76,22 +76,15 @@ final class AnnotationCanvasView: NSView {
         ctx.saveGState()
         ctx.translateBy(x: rect.minX, y: rect.minY)
         ctx.scaleBy(x: scale, y: scale)
+        var visibleAnnotations = annotations
+        if let draft { visibleAnnotations.append(draft) }
         AnnotationRenderer.draw(
-            annotations,
+            visibleAnnotations,
             in: ctx,
             source: sourceImage,
             imageSize: imageSize,
             scale: 1
         )
-        if let draft {
-            AnnotationRenderer.draw(
-                draft,
-                in: ctx,
-                source: sourceImage,
-                imageSize: imageSize,
-                scale: 1
-            )
-        }
         ctx.restoreGState()
     }
 

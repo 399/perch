@@ -79,7 +79,15 @@ enum ScreenCapturer {
             throw CaptureError.displayNotFound
         }
 
+        // 恢复调试面板时排除它，避免截进画面。
+        /*
+        let excluded = content.windows.filter {
+            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier && $0.title == "工具条调试"
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: excluded)
+        */
         let filter = SCContentFilter(display: display, excludingWindows: [])
+        if #available(macOS 14.2, *) { filter.includeMenuBar = true }
         let config = SCStreamConfiguration()
         // CGDisplayPixelsWide 在缩放模式下会返回 point 尺寸；用 display mode 才是真正的像素尺寸。
         let mode = CGDisplayCopyDisplayMode(screen.displayID)

@@ -2,13 +2,14 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
+        private var statusItem: NSStatusItem?
     private let coordinator = CaptureCoordinator()
     private var settingsController: SettingsWindowController?
     private var fastCaptureItem: NSMenuItem?
     private var isRecordingHotKey = false
     private var hotKeyStates: [HotKeySlot: HotKeyState] = [:]
     private var lastHotKeyFire: [HotKeySlot: Date] = [:]
+    private var hotKeyVerificationDeadline: [HotKeySlot: Date] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if DoctorTool.isEnabled {
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         registerHotKeys(showErrors: false)
         startConflictMonitorIfNeeded()
+        beginHotKeyVerification()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self else { return }
@@ -49,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if Prefs.showDockIcon, ScreenPermission.isGranted {
                 self.showSettings()
             }
+            // ToolbarTuning.shared.show()
         }
     }
 
@@ -66,11 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         appItem.submenu = appMenu
 
-        appMenu.addItem(menuItem("关于 SnapKit", #selector(showAbout)))
+        appMenu.addItem(menuItem(Product.displayName, #selector(showAbout)))
         appMenu.addItem(.separator())
         appMenu.addItem(menuItem("设置…", #selector(openSettings)))
+        // appMenu.addItem(menuItem("工具条调试…", #selector(openToolbarTuning)))
         appMenu.addItem(.separator())
-        let quitItem = menuItem("退出 SnapKit", #selector(quit))
+        let quitItem = menuItem("退出 Perch", #selector(quit))
         quitItem.keyEquivalent = "q"
         appMenu.addItem(quitItem)
 
@@ -105,10 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = item.button {
             // 菜单栏图标同样取自 Tabler（screenshot），作为模板图自动适配深浅色。
             let image = TablerIcon.appIcon.image(pointSize: 18)
-                ?? NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SnapKit")
+                ?? NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Perch")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "SnapKit 截图"
+            button.toolTip = "Perch 截图"
         }
 
         let menu = NSMenu()
@@ -123,11 +127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fastCaptureItem = fastItem
         menu.addItem(.separator())
         menu.addItem(menuItem("设置…", #selector(openSettings)))
+        // menu.addItem(menuItem("工具条调试…", #selector(openToolbarTuning)))
         menu.addItem(menuItem("打开屏幕录制设置", #selector(openPermissionSettings)))
         menu.addItem(menuItem("打开输入监控设置", #selector(openInputPermissionSettings)))
         menu.addItem(.separator())
-        menu.addItem(menuItem("关于 SnapKit", #selector(showAbout)))
-        menu.addItem(menuItem("退出 SnapKit", #selector(quit)))
+        menu.addItem(menuItem(Product.displayName, #selector(showAbout)))
+        menu.addItem(menuItem("退出 Perch", #selector(quit)))
 
         item.menu = menu
         statusItem = item
@@ -139,6 +144,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
+
+    // @objc private func openToolbarTuning() { ToolbarTuning.shared.show() }
     @objc private func menuCaptureRegion() { coordinator.captureRegion() }
     @objc private func menuCaptureWindow() { coordinator.captureWindow() }
     @objc private func menuCaptureFullScreen() { coordinator.captureFullScreen() }
@@ -147,11 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openPermissionSettings() { ScreenPermission.openSystemSettings() }
 
     @objc private func openInputPermissionSettings() {
-        if InputPermission.isGranted {
-            InputPermission.openSystemSettings()
-        } else {
-            _ = InputPermission.request()
-        }
+        InputPermission.openSystemSettings()
     }
 
     @objc private func toggleFastCapture(_ sender: NSMenuItem) {
@@ -171,9 +174,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
-        alert.messageText = "SnapKit \(version)"
-        alert.informativeText = "原生 macOS 截图与标注工具。\nScreenCaptureKit + AppKit，无第三方依赖。"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        alert.messageText = "\(Product.displayName) \(version)"
+        alert.informativeText = Localization.text("原生 macOS 截图与标注工具。\nScreenCaptureKit + AppKit，无第三方依赖。", "Native macOS capture and annotation tool.\nScreenCaptureKit + AppKit, no third-party runtime dependencies.")
         alert.addButton(withTitle: "好")
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
@@ -190,7 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let controller = SettingsWindowController()
             controller.onHotKeysChanged = { [weak self] in
                 guard let self, !self.isRecordingHotKey else { return }
-                self.registerHotKeys(showErrors: true)
+                self.startConflictMonitorIfNeeded()
+                self.registerHotKeys(showErrors: false)
+                self.beginHotKeyVerification()
             }
             controller.onRecordingChanged = { [weak self] recording in
                 guard let self else { return }
@@ -208,6 +213,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onClose = { [weak self] in
                 self?.settingsController = nil
             }
+            NotificationCenter.default.addObserver(forName: Localization.didChange, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.settingsController?.close()
+                    self.settingsController = SettingsWindowController()
+                    self.settingsController?.showWindow(nil)
+                }
+            }
             controller.updateHotKeyStates(hotKeyStates)
             settingsController = controller
         }
@@ -221,8 +234,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startConflictMonitorIfNeeded() {
         guard InputPermission.isGranted else { return }
-        HotKeyConflictMonitor.shared.onKeyObserved = { [weak self] combo in
-            self?.handleObservedKey(combo)
+        HotKeyConflictMonitor.shared.onKeyObserved = { [weak self] combo, timestamp in
+            self?.handleObservedKey(combo, timestamp: timestamp)
         }
         _ = HotKeyConflictMonitor.shared.start()
     }
@@ -238,29 +251,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func noteHotKeyFired(_ slot: HotKeySlot, combo: KeyCombo) {
         lastHotKeyFire[slot] = Date()
-        if hotKeyStates[slot] == .noResponse {
-            hotKeyStates[slot] = SystemHotKeys.isTaken(combo) ? .systemConflict : .registered
+        if hotKeyStates[slot] == .awaitingVerification || hotKeyStates[slot] == .permissionRequired || hotKeyStates[slot] == .noResponse {
+            hotKeyVerificationDeadline.removeValue(forKey: slot)
+            hotKeyStates[slot] = SystemHotKeys.isTaken(combo) ? .systemConflict : .verified
             settingsController?.updateHotKeyStates(hotKeyStates)
         }
     }
 
-    private func handleObservedKey(_ combo: KeyCombo) {
+    private func handleObservedKey(_ combo: KeyCombo, timestamp: TimeInterval) {
         guard !isRecordingHotKey, let slot = slot(for: combo) else { return }
-        let observedAt = Date()
+        if slot != .pin, hotKeyStates[slot] == .registered || hotKeyStates[slot] == .verified || hotKeyStates[slot] == .awaitingVerification || hotKeyStates[slot] == .noResponse {
+            HotKeyCenter.shared.dispatchObserved(combo, timestamp: timestamp)
+        }
 
-        // 给 Carbon 一点时间；如果这段时间内本应用没收到，就认为按下无响应。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            guard let self else { return }
-            // Carbon 事件和旁路监听谁先到没有保证，前后 0.35s 内收到都算响应。
-            if let fired = self.lastHotKeyFire[slot],
-               abs(fired.timeIntervalSince(observedAt)) < 0.35 {
+        // 只有处于真实验证窗口时，才把“看到按键但未收到 Carbon 事件”标记为无响应。
+        guard hotKeyStates[slot] == .awaitingVerification else { return }
+        let observedAt = Date()
+        hotKeyVerificationDeadline[slot] = observedAt.addingTimeInterval(0.8)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.hotKeyStates[slot] == .awaitingVerification else { return }
+            guard self.hotKeyVerificationDeadline[slot].map({ $0 <= Date() }) == true else { return }
+            if let fired = self.lastHotKeyFire[slot], abs(fired.timeIntervalSince(observedAt)) < 0.6 {
                 return
             }
-            guard self.hotKeyStates[slot] != .failed else { return }
-            if self.hotKeyStates[slot] != .noResponse {
-                self.hotKeyStates[slot] = .noResponse
-                self.settingsController?.updateHotKeyStates(self.hotKeyStates)
-            }
+            self.hotKeyStates[slot] = .noResponse
+            self.settingsController?.updateHotKeyStates(self.hotKeyStates)
         }
     }
 
@@ -317,6 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
         record(.pin, pinCombo, pin, "快捷贴图")
 
+        // Carbon 注册成功不等于用户实际可用；先显示待验证，直到该组合真正触发本应用回调。
+        for slot in HotKeySlot.allCases where states[slot] == .registered {
+            states[slot] = .awaitingVerification
+        }
         hotKeyStates = states
         settingsController?.updateHotKeyStates(states)
 
@@ -328,6 +347,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "好")
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
+    }
+
+    private func beginHotKeyVerification() {
+        guard InputPermission.isGranted else {
+            for slot in HotKeySlot.allCases where hotKeyStates[slot] == .awaitingVerification {
+                hotKeyStates[slot] = .permissionRequired
+            }
+            settingsController?.updateHotKeyStates(hotKeyStates)
+            return
+        }
+        hotKeyVerificationDeadline.removeAll()
+        for slot in HotKeySlot.allCases where hotKeyStates[slot] == .awaitingVerification {
+            hotKeyVerificationDeadline[slot] = Date().addingTimeInterval(30)
+        }
+        settingsController?.updateHotKeyStates(hotKeyStates)
     }
 
     // MARK: - 权限引导

@@ -53,6 +53,7 @@ enum Prefs {
         static let retinaDownscale = "behavior.retinaDownscale"
         static let showAfterCapture = "behavior.showAfterCapture"
         static let saveAfterCapture = "behavior.saveAfterCapture"
+        static let language = "app.language"
     }
 
     static let defaultRegion = KeyCombo(
@@ -135,6 +136,11 @@ enum Prefs {
     }
 
     /// 截图完成之后是否自动写入剪贴板。
+    static var language: AppLanguage {
+        get { AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .chinese }
+        set { defaults.set(newValue.rawValue, forKey: Key.language) }
+    }
+
     static var copyAfterCapture: Bool {
         get { defaults.object(forKey: Key.copyAfterCapture) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.copyAfterCapture) }

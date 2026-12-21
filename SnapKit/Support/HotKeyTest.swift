@@ -11,17 +11,24 @@ enum HotKeyTest {
     static func run() {
         try? FileManager.default.removeItem(at: logURL)
 
-        let region = HotKeyCenter.shared.register(Prefs.regionHotKey) { }
-        let window = HotKeyCenter.shared.register(Prefs.windowHotKey) { }
-        let fullscreen = HotKeyCenter.shared.register(Prefs.fullscreenHotKey) { }
-        let ocr = HotKeyCenter.shared.register(Prefs.ocrHotKey) { }
-        let pin = HotKeyCenter.shared.register(Prefs.pinHotKey) { }
+        var presses = 0
+        // 诊断不应因用户清空了某个快捷键而把其他注册链路判成失败。
+        let regionCombo = Prefs.regionHotKey.isValid ? Prefs.regionHotKey : Prefs.defaultRegion
+        let windowCombo = Prefs.windowHotKey.isValid ? Prefs.windowHotKey : Prefs.defaultWindow
+        let fullscreenCombo = Prefs.fullscreenHotKey.isValid ? Prefs.fullscreenHotKey : Prefs.defaultFullscreen
+        let ocrCombo = Prefs.ocrHotKey.isValid ? Prefs.ocrHotKey : Prefs.defaultOCR
+        let pinCombo = Prefs.pinHotKey.isValid ? Prefs.pinHotKey : Prefs.defaultPin
+        let region = HotKeyCenter.shared.register(regionCombo) { presses += 1 }
+        let window = HotKeyCenter.shared.register(windowCombo) { }
+        let fullscreen = HotKeyCenter.shared.register(fullscreenCombo) { }
+        let ocr = HotKeyCenter.shared.register(ocrCombo) { }
+        let pin = HotKeyCenter.shared.register(pinCombo) { }
 
-        log("region \(Prefs.regionHotKey.display) -> \(region != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(Prefs.regionHotKey))")
-        log("window \(Prefs.windowHotKey.display) -> \(window != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(Prefs.windowHotKey))")
-        log("fullscreen \(Prefs.fullscreenHotKey.display) -> \(fullscreen != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(Prefs.fullscreenHotKey))")
-        log("ocr \(Prefs.ocrHotKey.display) -> \(ocr != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(Prefs.ocrHotKey))")
-        log("pin \(Prefs.pinHotKey.display) -> \(pin != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(Prefs.pinHotKey))")
+        log("region \(regionCombo.display) -> \(region != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(regionCombo))")
+        log("window \(windowCombo.display) -> \(window != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(windowCombo))")
+        log("fullscreen \(fullscreenCombo.display) -> \(fullscreen != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(fullscreenCombo))")
+        log("ocr \(ocrCombo.display) -> \(ocr != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(ocrCombo))")
+        log("pin \(pinCombo.display) -> \(pin != nil ? "OK" : "FAIL") systemTaken=\(SystemHotKeys.isTaken(pinCombo))")
 
         let bareF9 = syntheticKey(101, flags: [])
         let shiftF9 = syntheticKey(101, flags: [.shift])
@@ -30,7 +37,20 @@ enum HotKeyTest {
         log("policy bare F9=\(bareF9?.display ?? "nil") valid=\(bareF9?.isValid == true) " +
             "shift F9=\(shiftF9?.display ?? "nil") valid=\(shiftF9?.isValid == true)")
 
-        let allOK = region != nil && window != nil && fullscreen != nil && ocr != nil && pin != nil && policyOK
+        // 同一物理按键的两次通知：菜单跟踪循环内触发一次，回普通模式不再补发。
+        let time = GetCurrentEventTime()
+        HotKeyCenter.shared.dispatchObserved(regionCombo, timestamp: time)
+        RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.04))
+        let duringMenu = presses == 1
+        HotKeyCenter.shared.dispatchObserved(regionCombo, timestamp: time + 0.001)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.04))
+        let once = presses == 1
+        HotKeyCenter.shared.dispatchObserved(regionCombo, timestamp: time + 0.2)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.04))
+        log("tracking=\(duringMenu) deduplicated=\(once) next=\(presses == 2)")
+        log("inputMonitoring=\(InputPermission.isGranted) screen=\(ScreenPermission.isGranted)")
+
+        let allOK = region != nil && window != nil && fullscreen != nil && ocr != nil && pin != nil && policyOK && duringMenu && once && presses == 2
         log("RESULT: \(allOK ? "OK" : "FAIL")")
         exit(allOK ? 0 : 1)
     }

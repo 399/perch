@@ -215,7 +215,7 @@ enum SnapshotTool {
         let (window, canvas) = makeCanvas()
         canvas.annotations = [rectangle]
         canvas.tool = .rectangle
-        let center = canvas.viewPoint(forImagePoint: CGPoint(x: 150, y: 150))
+        let center = canvas.viewPoint(forImagePoint: CGPoint(x: 70, y: 150))
         if let down = mouse(.leftMouseDown, center, [], window) {
             canvas.mouseDown(with: down)
         }
@@ -231,6 +231,7 @@ enum SnapshotTool {
 
         // 矩形左上控制点：拖动后改变边界，仍保持选中。
         let topLeft = canvas.viewPoint(forImagePoint: CGPoint(x: 110, y: 250))
+        ok = ok && canvas.pointer(at: topLeft) === NSCursor.arrow
         if let down = mouse(.leftMouseDown, topLeft, [], window) {
             canvas.mouseDown(with: down)
         }
@@ -276,14 +277,23 @@ enum SnapshotTool {
         ok = ok && arrowCanvas.annotations[0].end.x == 300
         arrowWindow.close()
 
-        // 悬停出现边缘阴影；任意绘图工具单击既有标注都进入编辑态并能直接拖动。
+        // 异类工具不抢占起笔；同类工具可以悬停、选中和拖动。
         let (hoverWindow, hoverCanvas) = makeCanvas()
         hoverCanvas.annotations = [rectangle]
         hoverCanvas.tool = .ellipse
-        let hoverCenter = hoverCanvas.viewPoint(forImagePoint: CGPoint(x: 150, y: 150))
+        let hoverCenter = hoverCanvas.viewPoint(forImagePoint: CGPoint(x: 70, y: 150))
         if let move = mouse(.mouseMoved, hoverCenter, [], hoverWindow) { hoverCanvas.mouseMoved(with: move) }
-        print("step1c2 hovered=\(String(describing: hoverCanvas.hoveredAnnotationIndex))")
-        ok = ok && hoverCanvas.hoveredAnnotationIndex == 0
+        let ignored = hoverCanvas.hoveredAnnotationIndex == nil && hoverCanvas.pointer(at: hoverCenter) === NSCursor.crosshair
+        if let down = mouse(.leftMouseDown, hoverCenter, [], hoverWindow) { hoverCanvas.mouseDown(with: down) }
+        if let up = mouse(.leftMouseUp, hoverCenter, [], hoverWindow) { hoverCanvas.mouseUp(with: up) }
+        ok = ok && ignored && hoverCanvas.selectedIndex == nil
+        var ellipse = rectangle
+        ellipse.tool = .ellipse
+        hoverCanvas.annotations = [rectangle, ellipse]
+        hoverCanvas.tool = .rectangle
+        if let move = mouse(.mouseMoved, hoverCenter, [], hoverWindow) { hoverCanvas.mouseMoved(with: move) }
+        print("step1c2 mismatchIgnored=\(ignored) matching=\(String(describing: hoverCanvas.hoveredAnnotationIndex))")
+        ok = ok && hoverCanvas.hoveredAnnotationIndex == 0 && hoverCanvas.pointer(at: hoverCenter) === NSCursor.arrow
 
         if let down = mouse(.leftMouseDown, hoverCenter, [], hoverWindow) { hoverCanvas.mouseDown(with: down) }
         if let up = mouse(.leftMouseUp, hoverCenter, [], hoverWindow) { hoverCanvas.mouseUp(with: up) }
@@ -301,7 +311,41 @@ enum SnapshotTool {
         let imageStayed = hoverCanvas.imageRect == imageRectBeforeDrag
         print("step1c3 selected=\(selectedWithMouse) moved=\(movedWithMouse) imageStayed=\(imageStayed)")
         ok = ok && selectedWithMouse && movedWithMouse && imageStayed
+        hoverCanvas.tool = .select
+        ok = ok && hoverCanvas.hoveredAnnotationIndex == nil && hoverCanvas.selectedIndex == nil
+        let normal = hoverCanvas.pointer(at: hoverCenter) === NSCursor.arrow
+        hoverCanvas.tool = .text
+        let textCursor = hoverCanvas.pointer(at: hoverCenter) === NSCursor.iBeam
+        let outside = hoverCanvas.pointer(at: CGPoint(x: -2, y: -2)) === NSCursor.arrow
+        print("pointer select=\(normal) text=\(textCursor) outside=\(outside)")
+        ok = ok && normal && textCursor && outside
         hoverWindow.close()
+
+        // 已选外框也允许在内部起笔，椭圆的外接矩形角落不是轮廓。
+        for tool in [AnnotationTool.rectangle, .ellipse] {
+            let (host, view) = makeCanvas()
+            var outer = rectangle
+            outer.tool = tool
+            view.tool = tool
+            view.annotations = [outer]
+            view.selectedIndex = 0
+            var added: Annotation?
+            view.onAdd = { added = $0 }
+            let inner = view.viewPoint(forImagePoint: CGPoint(x: 134, y: 145))
+            let end = view.viewPoint(forImagePoint: CGPoint(x: 211, y: 186))
+            let border = view.viewPoint(forImagePoint: CGPoint(x: 70, y: 160))
+            let canDraw = view.pointer(at: inner) === NSCursor.crosshair
+            if let e = mouse(.leftMouseDown, inner, [], host) { view.mouseDown(with: e) }
+            if let e = mouse(.leftMouseDragged, end, [], host) { view.mouseDragged(with: e) }
+            if let e = mouse(.leftMouseUp, end, [], host) { view.mouseUp(with: e) }
+            let nested = canDraw && added?.tool == tool && view.annotations.first?.rect == outer.rect
+                && view.pointer(at: border) === NSCursor.arrow
+            let corner = view.viewPoint(forImagePoint: outer.start)
+            let cornerOK = view.pointer(at: corner) === (tool == .ellipse ? NSCursor.crosshair : NSCursor.arrow)
+            print("nested \(tool) inner=\(nested) corner=\(cornerOK)")
+            ok = ok && nested && cornerOK
+            host.close()
+        }
 
         // 文字四角缩放字号，上方圆点旋转，Shift + 四角恢复水平。
         let (textWindow, textCanvas) = makeCanvas()
@@ -372,7 +416,7 @@ enum SnapshotTool {
         let (cloneWindow, cloneCanvas) = makeCanvas()
         cloneCanvas.annotations = [rectangle]
         cloneCanvas.tool = .rectangle
-        let cloneCenter = cloneCanvas.viewPoint(forImagePoint: CGPoint(x: 150, y: 150))
+        let cloneCenter = cloneCanvas.viewPoint(forImagePoint: CGPoint(x: 70, y: 150))
         if let down = mouse(.leftMouseDown, cloneCenter, [.control], cloneWindow) {
             cloneCanvas.mouseDown(with: down)
         }
@@ -398,6 +442,7 @@ enum SnapshotTool {
             )
             let controller = InlineEditorController(image: image, screen: screen, captureRect: rect)
             controller.showWindow(nil)
+            controller.beginPinEditing()
             if let editorWindow = controller.window as? InlineEditorWindow,
                let canvas = editorWindow.contentView as? InlineCanvasView {
                 canvas.tool = .rectangle
@@ -409,7 +454,20 @@ enum SnapshotTool {
                 print("step3 count=\(canvas.annotations.count) selected=\(String(describing: canvas.selectedIndex))")
                 ok = ok && canvas.annotations.count == 1 && canvas.selectedIndex == 0
 
-                let center = canvas.viewPoint(forImagePoint: CGPoint(x: 180, y: 150))
+                let originalColor = canvas.color
+                let picked = NSColor(srgbRed: 0.23, green: 0.48, blue: 0.71, alpha: 1)
+                controller.finishSampling(picked)
+                let applied = canvas.annotations.first?.color == picked && canvas.color == picked
+                controller.finishSampling(nil)
+                let cancelled = editorWindow.isVisible && canvas.annotations.first?.color == picked
+                controller.undoForDiagnostics()
+                let restored = canvas.annotations.first?.color == originalColor
+                controller.finishSampling(picked)
+                let nextStroke = canvas.color == picked && canvas.annotations.first?.color == originalColor
+                print("sample applied=\(applied) cancelled=\(cancelled) undo=\(restored) next=\(nextStroke)")
+                ok = ok && applied && cancelled && restored && nextStroke
+
+                let center = canvas.viewPoint(forImagePoint: CGPoint(x: 100, y: 150))
                 if let down = mouse(.leftMouseDown, center, [], controller.window!) { canvas.mouseDown(with: down) }
                 if let up = mouse(.leftMouseUp, center, [], controller.window!) { canvas.mouseUp(with: up) }
                 print("step4 selected=\(String(describing: canvas.selectedIndex))")
@@ -491,8 +549,8 @@ enum SnapshotTool {
                     if let action = field.action {
                         NSApp.sendAction(action, to: field.target, from: field)
                     }
-                    // 默认鼠标工具下也应能双击文字重新编辑。
-                    canvas.tool = .select
+                    // 文字工具下双击原有文字重新编辑。
+                    canvas.tool = .text
                     let textIndex = canvas.annotations.indices.last {
                         canvas.annotations[$0].tool == .text
                     }
@@ -584,6 +642,18 @@ enum SnapshotTool {
                 print("step10 heights select=\(collapsedHeight) rect=\(rectHeight) text=\(textHeight) mosaic=\(expandedHeight)")
                 ok = ok && expandedHeight > collapsedHeight + 10
                 ok = ok && abs(rectHeight - expandedHeight) < 0.5 && abs(textHeight - expandedHeight) < 0.5
+
+                // 工具条焦点不改变选中项；再次按 F6 返回画布。
+                if let focus = key(97, "\u{f709}", [.function]), let right = key(124, "\u{f703}", [.function]) {
+                    _ = editorWindow.keyHandler?(focus)
+                    let first = editorWindow.firstResponder as? GlassToolButton
+                    _ = editorWindow.keyHandler?(right)
+                    let next = editorWindow.firstResponder as? GlassToolButton
+                    let moved = first?.selectedTool == true && next != nil && first !== next
+                    _ = editorWindow.keyHandler?(focus)
+                    print("toolbar focus moved=\(moved) returned=\(editorWindow.firstResponder === canvas)")
+                    ok = ok && moved && editorWindow.firstResponder === canvas
+                } else { ok = false }
 
                 // 图标配色：默认全黑，只有关闭红色、撤销/重做按可用性黑/灰。
                 var tints = controller.toolbarIconTints()
@@ -962,6 +1032,41 @@ enum SnapshotTool {
         ok = ok && mosaicDense.mean < mosaicLight.mean
         ok = ok && gaussianLight.jump < 0.005 && gaussianDense.jump < 0.005
         ok = ok && gaussianDense.mean < gaussianLight.mean
+        // 有标注的合成应等价于先把标注画进原图、再做同一滤镜。
+        if let sample = testImage(width: 480, height: 240) {
+            var arrow = Annotation(tool: .arrow, start: CGPoint(x: 40, y: 140), end: CGPoint(x: 408, y: 140))
+            arrow.lineWidth = 18
+            arrow.color = .red
+            var label = Annotation(tool: .text, start: CGPoint(x: 134, y: 76), end: .zero)
+            label.text = "SnapKit"
+            label.fontSize = 36
+            label.color = .black
+            let marks = [arrow, label]
+            var mask = Annotation(tool: .mosaic, start: CGPoint(x: 106, y: 68), end: CGPoint(x: 322, y: 176))
+            mask.mosaicDensity = 0.4
+            var prior = mask
+            prior.end.x = 203
+            prior.mosaicStyle = .gaussian
+            func pixels(_ image: CGImage?) -> Data? {
+                guard let image, let bytes = image.dataProvider?.data else { return nil }
+                return bytes as Data
+            }
+            for style in [MosaicStyle.mosaic, .gaussian] {
+                mask.mosaicStyle = style
+                guard let flat = ImageExporter.render(image: sample, annotations: marks),
+                      let result = ImageExporter.render(image: sample, annotations: marks + [mask]),
+                      let first = ImageExporter.render(image: sample, annotations: marks + [prior]) else { exit(1) }
+                let match = pixels(result) == pixels(ImageExporter.render(image: flat, annotations: [mask]))
+                let overlap = pixels(ImageExporter.render(image: sample, annotations: marks + [prior, mask]))
+                    == pixels(ImageExporter.render(image: first, annotations: [mask]))
+                let order = pixels(result) != pixels(ImageExporter.render(image: sample, annotations: [mask] + marks))
+                    && pixels(result) != pixels(ImageExporter.render(image: sample, annotations: [mask]))
+                print("composite \(style) flattened=\(match) overlap=\(overlap) order=\(order)")
+                ok = ok && match && overlap && order
+                writePNG(result, to: "/tmp/snapkit-layer-\(style).png")
+                writePNG(flat, to: "/tmp/snapkit-layer-original.png")
+            }
+        } else { ok = false }
         print("MOSAIC SNAPSHOT: \(ok ? "OK" : "FAIL")")
         exit(ok ? 0 : 1)
     }
@@ -1170,8 +1275,12 @@ enum SnapshotTool {
         controller.setOpenSystemSettingsHandlerForDiagnostics(nil)
 
         // 占用检测：重复、系统符号快捷键、无法注册三条路径都要有结果。
-        Prefs.windowHotKey = Prefs.regionHotKey
-        let duplicate = controller.validateHotKeyForDiagnostics(Prefs.regionHotKey, slot: .window)
+        let oldRegionHotKey = Prefs.regionHotKey
+        let duplicateCombo = oldRegionHotKey.isValid ? oldRegionHotKey : Prefs.defaultRegion
+        Prefs.regionHotKey = duplicateCombo
+        Prefs.windowHotKey = duplicateCombo
+        let duplicate = controller.validateHotKeyForDiagnostics(duplicateCombo, slot: .window)
+        Prefs.regionHotKey = oldRegionHotKey
         Prefs.windowHotKey = oldWindowHotKey
         let systemTaken = controller.validateHotKeyForDiagnostics(
             KeyCombo(keyCode: 49, modifiers: UInt32(cmdKey), display: "⌘Space"),
@@ -1199,9 +1308,9 @@ enum SnapshotTool {
         ok = ok && issues.isEmpty
         // 三个页面的 stack 高度必须与 Safari 中打开的 demo 1:1。
         // HTML 基线：分组标题 18pt，关于页按各行实际行高计算（不含 73pt 顶栏）。
-        ok = ok && metrics["generalHeight"] == 645
-        ok = ok && metrics["shortcutHeight"] == 376
-        ok = ok && metrics["aboutHeight"] == 325
+        ok = ok && metrics["generalHeight"] == 749
+        ok = ok && metrics["shortcutHeight"] == 427
+        ok = ok && metrics["aboutHeight"] == 293
         controller.close()
 
         // 格式与 Retina 缩放必须真的写进文件，而不是只改设置值。
@@ -1465,9 +1574,9 @@ enum SnapshotTool {
             width: CGFloat(image.width),
             height: CGFloat(image.height)
         )
-        CGWarpMouseCursorPosition(CGPoint(x: rect.midX, y: rect.midY))
         let controller = InlineEditorController(image: image, screen: screen, captureRect: rect)
         controller.showWindow(nil)
+        controller.beginPinEditing()
         guard let canvas = controller.window?.contentView as? InlineCanvasView else {
             NSApp.terminate(nil)
             return
@@ -1476,7 +1585,8 @@ enum SnapshotTool {
             ("select", .select),
             ("rectangle", .rectangle),
             ("text", .text),
-            ("mosaic", .mosaic)
+            ("mosaic", .mosaic),
+            ("focus", .pen)
         ]
         func capture(_ index: Int) {
             guard index < states.count else {
@@ -1487,6 +1597,18 @@ enum SnapshotTool {
             controller.setToolForSnapshot(state.1)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 if let window = controller.window {
+                    controller.updateMousePassthrough(at: CGPoint(x: canvas.imageRect.midX, y: canvas.imageRect.midY))
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    if state.0 == "focus", let editor = window as? InlineEditorWindow {
+                        for code: UInt16 in [97, 124] {
+                            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function],
+                                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "",
+                                charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) {
+                                _ = editor.keyHandler?(event)
+                            }
+                        }
+                    }
+                    window.displayIfNeeded()
                     print("toolbar \(state.0) frame=\(controller.toolbarSizeForDiagnostics()) groups=\(controller.visibleOptionGroups())")
                     snapshot(window, to: "/tmp/snapkit-toolbar-\(state.0).png")
                 }
@@ -1513,6 +1635,7 @@ enum SnapshotTool {
         CGWarpMouseCursorPosition(CGPoint(x: rect.midX, y: rect.midY))
         let controller = InlineEditorController(image: image, screen: screen, captureRect: rect)
         controller.showWindow(nil)
+        controller.beginPinEditing()
         guard let canvas = controller.window?.contentView as? InlineCanvasView else {
             NSApp.terminate(nil)
             return
@@ -1592,14 +1715,24 @@ enum SnapshotTool {
         controller.updateMousePassthrough(at: menu)
         let hidden = bar.isHidden && window.ignoresMouseEvents && window.isVisible
         controller.updateMousePassthrough(at: center)
-        let inside = !bar.isHidden && !window.ignoresMouseEvents && canvas.acceptsFirstMouse(for: nil)
-        controller.updateMousePassthrough(at: CGPoint(x: center.x, y: canvas.imageRect.minY - 6))
-        let bridge = !bar.isHidden && window.ignoresMouseEvents
+        let corners = canvas.subviews.compactMap { $0 as? PinCornerButton }
+        let inside = bar.isHidden && !window.ignoresMouseEvents && canvas.acceptsFirstMouse(for: nil)
+            && corners.count == 2 && corners.allSatisfy { !$0.isHidden }
+        let commands = canvas.menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+        let original = canvas.imageRect
+        canvas.imageRect = original.insetBy(dx: 50, dy: 32)
+        canvas.restoreScale()
+        let scaleOK = canvas.imageRect == original
+        controller.beginPinEditing()
+        controller.updateMousePassthrough(at: empty)
+        let pinned = !bar.isHidden && window.ignoresMouseEvents && corners.allSatisfy { $0.isHidden }
         controller.updateMousePassthrough(at: menu)
         let usable = !bar.isHidden && !window.ignoresMouseEvents
+        controller.cancelAction()
         controller.updateMousePassthrough(at: empty)
-        var ok = hidden && inside && bridge && usable && bar.isHidden && window.ignoresMouseEvents && window.isVisible
-        print("hidden=\(hidden) inside=\(inside) bridge=\(bridge) usable=\(usable)")
+        var ok = hidden && inside && scaleOK && pinned && usable && bar.isHidden && window.ignoresMouseEvents && window.isVisible
+            && commands == ["复制", "下载", "编辑", "恢复比例", "关闭"]
+        print("hidden=\(hidden) corners=\(inside) scale=\(scaleOK) fixed=\(pinned) usable=\(usable) commands=\(commands)")
         if let other = NSScreen.screens.first(where: { $0 !== screen }) {
             controller.updateMousePassthrough(at: center)
             func send(_ type: NSEvent.EventType, _ global: CGPoint) {

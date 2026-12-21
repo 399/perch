@@ -26,15 +26,20 @@ struct KeyCombo: Codable, Equatable {
         return parts.isEmpty ? [display] : parts
     }
 
-    /// 从录制到的按键事件生成。
-    static func from(event: NSEvent) -> KeyCombo? {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
         var carbon: UInt32 = 0
         if flags.contains(.control) { carbon |= UInt32(controlKey) }
         if flags.contains(.option) { carbon |= UInt32(optionKey) }
         if flags.contains(.shift) { carbon |= UInt32(shiftKey) }
         if flags.contains(.command) { carbon |= UInt32(cmdKey) }
 
+        return carbon
+    }
+
+    /// 从录制到的按键事件生成。
+    static func from(event: NSEvent) -> KeyCombo? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let carbon = carbonModifiers(flags)
         let keyCode = UInt32(event.keyCode)
         guard let keyName = keyName(for: keyCode, event: event) else { return nil }
 

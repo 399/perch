@@ -2,7 +2,24 @@ import AppKit
 
 @MainActor
 final class CaptureCoordinator {
+    private weak var trackingMenu: NSMenu?
     private var selection: SelectionSession?
+
+    init() {
+        NotificationCenter.default.addObserver(self, selector: #selector(menuTracking(_:)),
+            name: NSMenu.didBeginTrackingNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(menuTracking(_:)),
+            name: NSMenu.didEndTrackingNotification, object: nil)
+    }
+
+    @objc private func menuTracking(_ note: Notification) {
+        guard let menu = note.object as? NSMenu else { return }
+        if note.name == NSMenu.didBeginTrackingNotification {
+            if trackingMenu == nil { trackingMenu = menu }
+        } else if trackingMenu === menu {
+            trackingMenu = nil
+        }
+    }
     private var isPreparingSelection = false
     private let editors = EditorCoordinator()
     private let ocrHUD = OCRResultHUD()
@@ -56,6 +73,7 @@ final class CaptureCoordinator {
         Task { @MainActor in
             do {
                 let image = try await ScreenCapturer.captureScreen(screen)
+                self.trackingMenu?.cancelTrackingWithoutAnimation()
                 self.deliverCapture(image, screen: screen, captureRect: screen.frame)
             } catch {
                 present(error)
@@ -75,6 +93,8 @@ final class CaptureCoordinator {
             let images = await ScreenCapturer.captureScreens(NSScreen.screens)
             self.isPreparingSelection = false
             guard self.selection == nil else { return }
+            // 先保留菜单和悬停状态，再结束本应用菜单的鼠标跟踪。
+            self.trackingMenu?.cancelTrackingWithoutAnimation()
             self.beginSelection(mode: mode, images: images)
         }
     }

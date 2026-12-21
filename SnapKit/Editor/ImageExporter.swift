@@ -70,7 +70,7 @@ enum ImageExporter {
     static func defaultFileName(format: SaveFormat = Prefs.saveFormat) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "SnapKit \(formatter.string(from: Date())).\(format.fileExtension)"
+        return "Perch \(formatter.string(from: Date())).\(format.fileExtension)"
     }
 
     /// 保存时按需缩到屏幕 point 尺寸；不传目标尺寸则保留原始 Retina 像素。
@@ -112,7 +112,7 @@ enum ImageExporter {
             nil
         ) else {
             throw NSError(
-                domain: "SnapKit",
+                domain: "com.perch.app",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "\(format.title) 编码失败"]
             )
@@ -123,7 +123,7 @@ enum ImageExporter {
         CGImageDestinationAddImage(destination, output, properties)
         guard CGImageDestinationFinalize(destination) else {
             throw NSError(
-                domain: "SnapKit",
+                domain: "com.perch.app",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "\(format.title) 写入失败"]
             )

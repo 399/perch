@@ -12,8 +12,14 @@ enum HotKeySlot: CaseIterable {
 
 /// 某个快捷键槽位的真实状态。
 enum HotKeyState {
-    /// 本应用注册成功，且没有命中 macOS 自带快捷键。
+    /// 本应用已向 Carbon 注册，既有配置未进入验证流程。
     case registered
+    /// 刚保存的新快捷键，等待用户实际按下一次验证。
+    case awaitingVerification
+    /// 本应用已注册，并且最近一次真实按键已由本应用收到。
+    case verified
+    /// 无输入监控权限，无法完成“实际按下”验证。
+    case permissionRequired
     /// 本应用注册成功，但与系统符号快捷键相同，按下时系统可能优先。
     case systemConflict
     /// Carbon 注册失败。
@@ -29,6 +35,7 @@ final class HotKeyCenter {
     private struct Registration {
         let ref: EventHotKeyRef
         let handler: () -> Void
+        var lastPress: TimeInterval?
     }
 
     private var registrations: [UInt32: Registration] = [:]
@@ -43,7 +50,7 @@ final class HotKeyCenter {
             eventKind: UInt32(kEventHotKeyPressed)
         )
         InstallEventHandler(
-            GetApplicationEventTarget(),
+            GetEventDispatcherTarget(),
             { _, event, userData in
                 guard let event, let userData else { return OSStatus(eventNotHandledErr) }
                 var hotKeyID = EventHotKeyID()
@@ -58,7 +65,8 @@ final class HotKeyCenter {
                 )
                 guard status == noErr else { return status }
                 let center = Unmanaged<HotKeyCenter>.fromOpaque(userData).takeUnretainedValue()
-                center.dispatch(id: hotKeyID.id)
+                guard hotKeyID.signature == center.signature else { return OSStatus(eventNotHandledErr) }
+                center.dispatch(id: hotKeyID.id, timestamp: GetEventTime(event))
                 return noErr
             },
             1,
@@ -81,7 +89,7 @@ final class HotKeyCenter {
             combo.keyCode,
             combo.modifiers,
             hotKeyID,
-            GetApplicationEventTarget(),
+            GetEventDispatcherTarget(),
             0,
             &ref
         )
@@ -104,6 +112,10 @@ final class HotKeyCenter {
         combos.removeAll()
     }
 
+    func registeredCombo(code: UInt32, modifiers: UInt32) -> KeyCombo? {
+        combos.values.first { $0.keyCode == code && $0.modifiers == modifiers }
+    }
+
     /// 这个组合当前是否由本应用注册。
     func isRegistered(_ combo: KeyCombo) -> Bool {
         combos.values.contains(combo)
@@ -121,8 +133,18 @@ final class HotKeyCenter {
         return true
     }
 
-    private func dispatch(id: UInt32) {
-        guard let handler = registrations[id]?.handler else { return }
-        DispatchQueue.main.async { handler() }
+    // 两条路径以原始按键时间去重，不能按菜单收起后的回调到达时间去重。
+    func dispatchObserved(_ combo: KeyCombo, timestamp: TimeInterval) {
+        guard let id = combos.first(where: { $0.value == combo })?.key else { return }
+        dispatch(id: id, timestamp: timestamp)
+    }
+
+    private func dispatch(id: UInt32, timestamp: TimeInterval) {
+        guard let entry = registrations[id] else { return }
+        if let last = entry.lastPress, timestamp <= last + 0.045 { return }
+        registrations[id]?.lastPress = timestamp
+        RunLoop.main.perform(inModes: [.default, .eventTracking, .modalPanel]) { [weak self] in
+            self?.registrations[id]?.handler()
+        }
     }
 }

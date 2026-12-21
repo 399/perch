@@ -22,6 +22,7 @@ final class SelectionOverlayWindow: NSWindow {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        // 调试面板启用时：level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         level = .screenSaver
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         ignoresMouseEvents = false

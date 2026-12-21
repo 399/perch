@@ -40,7 +40,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         )
         super.init(window: window)
 
-        window.title = "SnapKit — 标注"
+        window.title = "Perch — Capture. Mark. Pin. — 标注"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.minSize = NSSize(width: 780, height: 440)
