@@ -180,7 +180,8 @@ final class PinCornerButton: GlassToolButton {
         title = ""
         image = icon.image(pointSize: 17)
         imagePosition = .imageOnly
-        contentTintColor = .labelColor
+        isClose = icon == .close
+        contentTintColor = isClose ? .systemRed : .labelColor
         isBordered = false
         bezelStyle = .regularSquare
         focusRingType = .none

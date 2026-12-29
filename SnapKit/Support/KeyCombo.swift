@@ -7,6 +7,10 @@ struct KeyCombo: Codable, Equatable {
     var modifiers: UInt32
     var display: String
 
+    static func == (lhs: KeyCombo, rhs: KeyCombo) -> Bool {
+        lhs.keyCode == rhs.keyCode && lhs.modifiers == rhs.modifiers && lhs.isValid == rhs.isValid
+    }
+
     /// 清除快捷键后使用的空组合。
     static let unset = KeyCombo(keyCode: 0, modifiers: 0, display: "")
 

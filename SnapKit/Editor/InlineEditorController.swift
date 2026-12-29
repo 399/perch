@@ -34,14 +34,17 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     private static var sampler: NSColorSampler?
     private var sampling = false
 
-    private let textStyleTitles = ["常规：阴影", "描边：细描边", "填充：底色"]
+    private var languageUpdates: [() -> Void] = []
     private let textStyleValues: [(outline: CGFloat, background: Bool)] = [
         (0, false), (0.05, false), (0, true)
     ]
     private var textStylePopup: NSPopUpButton?
     private var fontSizeField: NSTextField?
 
-    private var annotations: [Annotation] = []
+    private var annotations: [Annotation] = [] {
+        didSet { clearButton?.isEnabled = !annotations.isEmpty }
+    }
+    private var clearButton: NSButton?
     private var annotationClipboard: Annotation?
     private var undoStack: [[Annotation]] = []
     private var redoStack: [[Annotation]] = []
@@ -52,11 +55,11 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     private var mosaicModeControl: NSSegmentedControl?
     private var mosaicDensitySlider: NSSlider?
     private var ocrButton: NSButton?
-    private var closeButtonRef: NSButton?
+    private var confirmButton: NSButton?
     private var keyMonitor: Any?
     private(set) var isEditingPin = false
-    private let editPinButton = PinCornerButton(icon: .pen, label: "编辑")
-    private let closePinButton = PinCornerButton(icon: .close, label: "关闭贴图")
+    private let editPinButton = PinCornerButton(icon: .pen, label: L("edit"))
+    private let closePinButton = PinCornerButton(icon: .close, label: L("pin.close"))
     private var editingItem: NSMenuItem?
     private var passthroughTimer: Timer?
     private var isRecognizing = false
@@ -108,11 +111,10 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
         window.isOpaque = false
         window.backgroundColor = .clear
-        // 贴图和工具条共用透明窗口，由系统根据实际轮廓合成投影。
-        window.hasShadow = true
+        window.hasShadow = false
         window.sharingType = .readOnly
-        window.level = .screenSaver
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .managed, .ignoresCycle]
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
         window.acceptsMouseMovedEvents = true
@@ -157,8 +159,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             self.updateToolbarVisibilityAtCurrentMouse()
         }
 
+        NotificationCenter.default.addObserver(self, selector: #selector(languageChanged), name: Localization.didChange, object: nil)
         buildToolbar()
         buildPinControls()
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshFocus), name: name, object: nil)
+        }
         // NotificationCenter.default.addObserver(self, selector: #selector(applyTuning), name: ToolbarTuning.changed, object: nil)
         applyTuning()
         toolbar.isHidden = true
@@ -197,6 +203,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         // 窗口上屏后按指针位置刷新角标。
         updateToolbarVisibilityAtCurrentMouse()
         startPassthroughTimer()
+        canvas.enableLiveText()
     }
 
     // MARK: - 鼠标穿透
@@ -231,6 +238,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         updateToolbarVisibility(at: point)
         let textFieldZone = textField?.frame.insetBy(dx: -4, dy: -4)
         let interactive = canvas.isMouseDown
+            || (NSEvent.pressedMouseButtons & 1 != 0 && canvas.liveText?.overlay.hasActiveTextSelection == true && window.isKeyWindow)
             || overPinButton(point)
             || canvas.imageRect.contains(point)
             || (!toolbar.isHidden && toolbar.frame.contains(point))
@@ -246,9 +254,23 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     // MARK: - 工具条
 
+    // 只重设控件文案，保留画布、选区、撤销历史以及正在编辑的文字。
+    private func localized(_ update: @escaping () -> Void) {
+        update()
+        languageUpdates.append(update)
+    }
+
+    @objc private func languageChanged() {
+        languageUpdates.forEach { $0() }
+        textField?.placeholderString = L("text.placeholder")
+        updateColorButtons()
+        resizeToolbar()
+    }
+
     private func buildToolbar() {
-        func smallLabel(_ text: String) -> NSTextField {
-            let label = NSTextField(labelWithString: text)
+        func smallLabel(_ text: @autoclosure @escaping () -> String) -> NSTextField {
+            let label = NSTextField(labelWithString: "")
+            localized { label.stringValue = text() }
             label.font = .systemFont(ofSize: 12, weight: .medium)
             label.textColor = .labelColor
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -275,7 +297,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
         let ocr = iconButton(
             icon: .ocr,
-            tooltip: "识别文字并复制",
+            tooltip: L("tool.ocr"),
             action: #selector(recognizeText)
         )
         ocrButton = ocr
@@ -283,8 +305,8 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
         addSeparator()
 
-        let undo = iconButton(icon: .undo, tooltip: "撤销 ⌘Z", action: #selector(undoAction))
-        let redo = iconButton(icon: .redo, tooltip: "重做 ⇧⌘Z", action: #selector(redoAction))
+        let undo = iconButton(icon: .undo, tooltip: L("undo"), action: #selector(undoAction))
+        let redo = iconButton(icon: .redo, tooltip: L("redo"), action: #selector(redoAction))
         // 禁用色已由 updateHistoryButtons 指定，避免 AppKit 再次淡化模板图。
         for button in [undo, redo] {
             (button.cell as? NSButtonCell)?.imageDimsWhenDisabled = false
@@ -293,23 +315,26 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         redoButton = redo
         stack.addArrangedSubview(undo)
         stack.addArrangedSubview(redo)
+        let clear = iconButton(icon: .clear, tooltip: L("editor.clear"), action: #selector(clearAnnotations))
+        clear.isEnabled = false
+        clearButton = clear
+        stack.addArrangedSubview(clear)
 
         addSeparator()
 
         stack.addArrangedSubview(iconButton(
             icon: .save,
-            tooltip: "保存（⌘S）",
+            tooltip: L("editor.save"),
             action: #selector(saveAction)
         ))
         stack.addArrangedSubview(iconButton(
             icon: .copy,
-            tooltip: "复制并关闭（↩ / ⌘C）",
-            action: #selector(copyAndClose)
+            tooltip: L("editor.copy"),
+            action: #selector(copyPin)
         ))
-        let closeButton = iconButton(icon: .close, tooltip: "取消编辑（Esc），保留贴图", action: #selector(cancelAction))
-        closeButton.contentTintColor = .systemRed
-        closeButtonRef = closeButton
-        stack.addArrangedSubview(closeButton)
+        let confirm = iconButton(icon: .confirm, tooltip: L("editor.confirm"), action: #selector(finishPinEditing))
+        confirmButton = confirm
+        stack.addArrangedSubview(confirm)
 
         // 第二行：当前工具/选中标注对应的参数，没用到时整行收起。
         optionsRow.orientation = .horizontal
@@ -344,10 +369,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         widthGroup.orientation = .horizontal
         widthGroup.alignment = .centerY
         widthGroup.spacing = 9
-        widthGroup.addArrangedSubview(smallLabel("粗细"))
+        widthGroup.addArrangedSubview(smallLabel(L("width")))
         let slider = makeSlider(4, 1, 16, #selector(changeWidth(_:)))
-        slider.toolTip = "线条粗细（选中标注后滚轮也可调节）"
-        slider.setAccessibilityLabel("线条粗细")
+        localized {
+            slider.toolTip = L("width.tip")
+            slider.setAccessibilityLabel(L("width.label"))
+        }
         widthSlider = slider
         widthGroup.addArrangedSubview(slider)
         optionsRow.addArrangedSubview(widthGroup)
@@ -356,16 +383,18 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         colorGroup.alignment = .centerY
         colorGroup.spacing = 4
         colorGroup.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 5)
-        let names = ["红色", "橙色", "黄色", "绿色", "蓝色", "白色", "黑色"]
+        let names = ["red", "orange", "yellow", "green", "blue", "white", "black"]
         for (index, color) in palette.enumerated() {
             let button = ToolbarSwatch(frame: .zero)
             button.color = color
-            button.toolTip = names[index]
-            button.setAccessibilityLabel(names[index])
+            localized {
+                button.toolTip = L(names[index])
+                button.setAccessibilityLabel(L(names[index]))
+            }
             colorButtons.append(button)
         }
         customSwatch.isHidden = true
-        customSwatch.setAccessibilityLabel("上次拾取的颜色")
+        localized { [customSwatch] in customSwatch.setAccessibilityLabel(L("color.last")) }
         colorButtons.append(customSwatch)
         for button in colorButtons {
             button.target = self
@@ -386,8 +415,10 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         picker.layer?.cornerRadius = 14
         picker.widthAnchor.constraint(equalToConstant: 28).isActive = true
         picker.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        picker.toolTip = "屏幕取色 · Esc 取消"
-        picker.setAccessibilityLabel("屏幕取色")
+        localized {
+            picker.toolTip = L("color.tip")
+            picker.setAccessibilityLabel(L("color.label"))
+        }
         picker.target = self
         picker.action = #selector(sampleScreenColor)
         colorGroup.addArrangedSubview(picker)
@@ -396,11 +427,18 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         stylePopup.controlSize = .regular
         stylePopup.isBordered = false
         stylePopup.font = .systemFont(ofSize: 12, weight: .medium)
-        stylePopup.addItems(withTitles: textStyleTitles)
+        localized {
+            let selected = max(0, stylePopup.indexOfSelectedItem)
+            stylePopup.removeAllItems()
+            stylePopup.addItems(withTitles: [L("style.shadow"), L("style.stroke"), L("style.fill")])
+            stylePopup.selectItem(at: selected)
+        }
         stylePopup.target = self
         stylePopup.action = #selector(changeTextStyle(_:))
-        stylePopup.toolTip = "文字效果：常规带阴影、描边为细黑边、填充带圆角底色（选中文字时修改当前文字）"
-        stylePopup.setAccessibilityLabel("文字样式")
+        localized {
+            stylePopup.toolTip = L("style.tip")
+            stylePopup.setAccessibilityLabel(L("style.label"))
+        }
         stylePopup.translatesAutoresizingMaskIntoConstraints = false
         stylePopup.widthAnchor.constraint(equalToConstant: 104).isActive = true
         textStylePopup = stylePopup
@@ -409,7 +447,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         fontGroup.orientation = .horizontal
         fontGroup.alignment = .centerY
         fontGroup.spacing = 6
-        fontGroup.addArrangedSubview(smallLabel("字号"))
+        fontGroup.addArrangedSubview(smallLabel(L("size")))
         let sizeField = NSTextField()
         sizeField.controlSize = .regular
         sizeField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -428,8 +466,10 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         number.maximum = 600
         number.usesGroupingSeparator = false
         sizeField.formatter = number
-        sizeField.toolTip = "文字字号（图像像素 px），可直接输入，回车生效"
-        sizeField.setAccessibilityLabel("文字字号（像素）")
+        localized {
+            sizeField.toolTip = L("size.tip")
+            sizeField.setAccessibilityLabel(L("size.label"))
+        }
         sizeField.translatesAutoresizingMaskIntoConstraints = false
         sizeField.widthAnchor.constraint(equalToConstant: 44).isActive = true
         fontSizeField = sizeField
@@ -442,7 +482,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         mosaicGroup.alignment = .centerY
         mosaicGroup.spacing = 10
         let mosaicMode = NSSegmentedControl(
-            labels: ["马赛克", "高斯模糊"],
+            labels: [L("tool.mosaic"), L("tool.blur")],
             trackingMode: .selectOne,
             target: self,
             action: #selector(changeMosaicStyle(_:))
@@ -451,15 +491,21 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         mosaicMode.segmentStyle = .rounded
         mosaicMode.font = .systemFont(ofSize: 12, weight: .medium)
         mosaicMode.selectedSegment = 0
-        mosaicMode.toolTip = "马赛克或高斯模糊"
+        localized {
+            mosaicMode.setLabel(L("tool.mosaic"), forSegment: 0)
+            mosaicMode.setLabel(L("tool.blur"), forSegment: 1)
+            mosaicMode.toolTip = L("blur.tip")
+        }
         mosaicMode.translatesAutoresizingMaskIntoConstraints = false
         mosaicMode.widthAnchor.constraint(equalToConstant: 166).isActive = true
         mosaicModeControl = mosaicMode
         mosaicGroup.addArrangedSubview(mosaicMode)
-        mosaicGroup.addArrangedSubview(smallLabel("密度"))
+        mosaicGroup.addArrangedSubview(smallLabel(L("density")))
         let density = makeSlider(0.4, 0.05, 1, #selector(changeMosaicDensity(_:)))
-        density.setAccessibilityLabel("马赛克密度或模糊强度")
-        density.toolTip = "马赛克密度/模糊强度（选中后滚轮也可调节）"
+        localized {
+            density.setAccessibilityLabel(L("density.label"))
+            density.toolTip = L("density.tip")
+        }
         mosaicDensitySlider = density
         mosaicGroup.addArrangedSubview(density)
         mosaicGroup.addArrangedSubview(densityValue)
@@ -521,6 +567,31 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     /// 开发期诊断：触发一次撤销，等价于点按钮。
     func undoForDiagnostics() { undoAction() }
 
+    func checkPinEditingForDiagnostics() -> Bool {
+        guard let menu = canvas.menu, let editingItem,
+              let tool = toolOrder.firstIndex(of: .arrow) else { return false }
+        let index = menu.index(of: editingItem)
+        guard index >= 0, editingItem.state == .on else { return false }
+        toolButtons[tool].performClick(nil)
+        guard canvas.tool == .arrow else { return false }
+        toolButtons[tool].performClick(nil)
+        guard canvas.tool == .select else { return false }
+        add(Annotation(tool: .arrow, start: CGPoint(x: 10, y: 20), end: CGPoint(x: 90, y: 60)))
+        confirmButton?.performClick(nil)
+        guard !isEditingPin, editingItem.state == .off, canvas.annotations.count == 1 else { return false }
+        menu.performActionForItem(at: index)
+        guard isEditingPin, editingItem.state == .on, clearButton?.isEnabled == true else { return false }
+        clearButton?.performClick(nil)
+        guard canvas.annotations.isEmpty, clearButton?.isEnabled == false else { return false }
+        undoButton?.performClick(nil)
+        guard canvas.annotations.count == 1 else { return false }
+        redoButton?.performClick(nil)
+        guard canvas.annotations.isEmpty else { return false }
+        undoButton?.performClick(nil)
+        menu.performActionForItem(at: index)
+        return !isEditingPin && editingItem.state == .off && canvas.annotations.count == 1
+    }
+
     /// 开发期诊断：工具条图标的实际配色（label/tertiary/red/nil）。
     func toolbarIconTints() -> [String: String] {
         func name(_ color: NSColor?) -> String {
@@ -544,7 +615,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         result["ocr"] = name(ocrButton?.contentTintColor)
         result["undo"] = name(undoButton?.contentTintColor)
         result["redo"] = name(redoButton?.contentTintColor)
-        result["close"] = name(closeButtonRef?.contentTintColor)
+        result["confirm"] = name(confirmButton?.contentTintColor)
         return result
     }
 
@@ -567,13 +638,17 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     private func iconButton(
         icon: TablerIcon,
-        tooltip: String,
+        tooltip: @autoclosure @escaping () -> String,
         tag: Int = 0,
         action: Selector
     ) -> GlassToolButton {
         let button = GlassToolButton()
         button.isClose = icon == .close
-        button.setAccessibilityLabel(tooltip)
+        localized {
+            let text = tooltip()
+            button.setAccessibilityLabel(text)
+            button.toolTip = text
+        }
         button.focusRingType = .none
         (button.cell as? NSButtonCell)?.highlightsBy = []
         if let image = icon.image(pointSize: 20) {
@@ -581,7 +656,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             button.imagePosition = .imageOnly
         } else {
             // 矢量解析失败时退回文字，避免出现空按钮。
-            button.title = tooltip
+            button.title = tooltip()
         }
         // 图标配色规则：默认一律黑色；只有关闭是红色，撤销/重做按可用性黑/灰。
         button.contentTintColor = .labelColor
@@ -590,7 +665,6 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         button.target = self
         button.action = action
         button.tag = tag
-        button.toolTip = tooltip
         button.wantsLayer = true
         button.layer?.cornerRadius = toolDiameter / 2
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -711,7 +785,6 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         }
         origin.x = min(max(margin, origin.x), canvas.bounds.maxX - size.width - margin)
         toolbar.frame.origin = origin
-        window?.invalidateShadow()
     }
 
     // MARK: - 工具栏显隐
@@ -723,6 +796,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     }
 
     private func buildPinControls() {
+        localized { [editPinButton, closePinButton] in
+            editPinButton.toolTip = L("edit")
+            editPinButton.setAccessibilityLabel(L("edit"))
+            closePinButton.toolTip = L("pin.close")
+            closePinButton.setAccessibilityLabel(L("pin.close"))
+        }
         editPinButton.target = self
         editPinButton.action = #selector(beginPinEditing)
         closePinButton.target = self
@@ -733,18 +812,19 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func item(_ title: String, _ action: Selector, target: AnyObject) -> NSMenuItem {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        func item(_ title: @autoclosure @escaping () -> String, _ action: Selector, target: AnyObject) -> NSMenuItem {
+            let item = menu.addItem(withTitle: "", action: action, keyEquivalent: "")
+            localized { item.title = title() }
             item.target = target
             return item
         }
-        _ = item("复制", #selector(copyPin), target: self)
-        _ = item("下载", #selector(downloadPin), target: self)
+        _ = item(L("copy"), #selector(copySelectionOrPin), target: self)
+        _ = item(L("download"), #selector(downloadPin), target: self)
         menu.addItem(.separator())
-        editingItem = item("编辑", #selector(beginPinEditing), target: self)
-        _ = item("恢复比例", #selector(InlineCanvasView.restoreScale), target: canvas)
+        editingItem = item(L("edit"), #selector(toggleToolbar), target: self)
+        _ = item(L("restore"), #selector(InlineCanvasView.restoreScale), target: canvas)
         menu.addItem(.separator())
-        _ = item("关闭", #selector(closePin), target: self)
+        _ = item(L("close"), #selector(closePin), target: self)
         canvas.menu = menu
     }
 
@@ -767,12 +847,12 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     private func updateToolbarVisibility(at point: CGPoint) {
         let showBar = isEditingPin && !sampling
         let showCorners = !isEditingPin && !canvas.isMouseDown && Self.sampler == nil &&
-            (canvas.imageRect.contains(point) || overPinButton(point))
+            (canvas.imageRect.contains(point) || overPinButton(point)) &&
+            canvas.liveText?.overlay.hasActiveTextSelection != true
         guard toolbar.isHidden == showBar || editPinButton.isHidden == showCorners else { return }
         toolbar.isHidden = !showBar
         editPinButton.isHidden = !showCorners
         closePinButton.isHidden = !showCorners
-        window?.invalidateShadow()
     }
 
     var toolbarForDiagnostics: NSView { toolbar }
@@ -782,7 +862,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         isEditingPin = true
         statusToken = UUID()
         canvas.statusMessage = nil
-        editingItem?.isEnabled = false
+        editingItem?.state = .on
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(canvas)
         layoutToolbar()
@@ -796,7 +876,8 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     @objc private func selectTool(_ sender: NSButton) {
         guard sender.tag >= 0, sender.tag < toolOrder.count else { return }
         finishTextEditing(commit: true)
-        canvas.tool = toolOrder[sender.tag]
+        let selectedTool = toolOrder[sender.tag]
+        canvas.tool = canvas.tool == selectedTool ? .select : selectedTool
         canvas.selectedIndex = nil
         updateToolButtons()
         updateToolOptions()
@@ -991,7 +1072,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         if preset == nil {
             customSwatch.color = color
             customSwatch.isHidden = false
-            customSwatch.toolTip = "使用拾取的颜色"
+            customSwatch.toolTip = L("color.use")
         }
         for (index, button) in colorButtons.enumerated() {
             button.chosen = index == (preset ?? palette.count)
@@ -1054,6 +1135,18 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         annotations.append(copy)
         canvas.annotations = annotations
         canvas.selectedIndex = copy.tool == canvas.tool ? annotations.count - 1 : nil
+    }
+
+    @objc private func clearAnnotations() {
+        finishTextEditing(commit: true)
+        guard !annotations.isEmpty else { return }
+        pushUndoSnapshot()
+        canvas.endEditingGesture()
+        annotations.removeAll()
+        canvas.annotations = annotations
+        updateToolButtons()
+        updateToolOptions()
+        window?.makeFirstResponder(canvas)
     }
 
     @objc private func undoAction() {
@@ -1155,7 +1248,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         let textColor = editing?.color ?? canvas.color
         field.textColor = usesBackground ? .white : textColor
         field.stringValue = editing?.text ?? ""
-        field.placeholderString = "输入文字"
+        field.placeholderString = L("text.placeholder")
         field.focusRingType = .none
         field.isBezeled = false
         field.isBordered = false
@@ -1269,29 +1362,30 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         ImageExporter.render(image: image, annotations: annotations)
     }
 
-    @objc private func copyPin() { copyImage(closeAfter: false) }
-    @objc private func copyAndClose() { copyImage(closeAfter: true) }
-
-    private func copyImage(closeAfter: Bool) {
-        finishTextEditing(commit: true)
-        guard let final = renderedImage() else {
-            NSSound.beep()
-            return
-        }
-        ImageExporter.copyToPasteboard(final, pointSize: capturePointSize)
-        if closeAfter { close() } else { showStatus("已复制") }
+    private func copySelectedText() -> Bool {
+        guard let selection = canvas.liveText, !selection.isHidden,
+              selection.overlay.hasActiveTextSelection else { return false }
+        let text = selection.overlay.selectedText
+        guard !text.isEmpty else { return false }
+        let board = NSPasteboard.general
+        board.clearContents()
+        let copied = board.setString(text, forType: .string)
+        showStatus(L(copied ? "copied" : "copy.failed"), duration: 1.2)
+        return true
     }
 
-    // AppKit 进入模态循环时可重置面板层级；所有贴图暂降至浮窗层，退出后原样恢复。
-    private func presentAbovePins(_ panel: NSWindow, run: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
-        let pins = NSApp.windows.compactMap { $0 as? InlineEditorWindow }.filter { $0.isVisible }.map { ($0, $0.level) }
-        for (pin, _) in pins.reversed() { pin.level = .floating }
-        defer {
-            for (pin, level) in pins.reversed() { pin.level = level }
+    @objc private func copySelectionOrPin() {
+        if !copySelectedText() { copyPin() }
+    }
+
+    @objc private func copyPin() {
+        finishTextEditing(commit: true)
+        guard let final = renderedImage(),
+              ImageExporter.copyToPasteboard(final, pointSize: capturePointSize) else {
+            showStatus(L("copy.failed"))
+            return
         }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.level = .modalPanel
-        return run()
+        showStatus(L("copied"), duration: 1.2)
     }
 
     @objc private func downloadPin() { saveImage(closeAfter: false) }
@@ -1304,63 +1398,55 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             return
         }
 
-        let format = Prefs.saveFormat
+        let output = ImageExporter.Output(final, targetPointSize: Prefs.retinaDownscale ? capturePointSize : nil)
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [format.contentType]
-        panel.nameFieldStringValue = ImageExporter.defaultFileName(format: format)
+        panel.allowedContentTypes = [output.contentType]
+        panel.nameFieldStringValue = output.defaultFileName
         panel.canCreateDirectories = true
-        panel.directoryURL = Prefs.effectiveSaveDirectory
+        do {
+            panel.directoryURL = try Prefs.prepareSaveDirectory()
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.window.level = .modalPanel
+            alert.runModal()
+            return
+        }
 
-        // 浮层是 screenSaver 级别，会盖住保存面板；先收起，取消后再恢复。
+        // 先收起当前贴图，取消后恢复。
         window?.orderOut(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        let response = presentAbovePins(panel) { panel.runModal() }
+        panel.level = .modalPanel
+        let response = panel.runModal()
         guard response == .OK, let url = panel.url else {
             restoreWindow()
             return
         }
 
         do {
-            try ImageExporter.save(
-                final,
-                to: url,
-                format: format,
-                targetPointSize: Prefs.retinaDownscale ? capturePointSize : nil
-            )
+            try output.save(to: url)
             Prefs.saveDirectory = url.deletingLastPathComponent()
-            if closeAfter { close() } else { restoreWindow(); showStatus("已保存") }
+            if closeAfter { close() } else { restoreWindow(); showStatus(L("saved")) }
         } catch {
             let alert = NSAlert()
-            alert.messageText = "保存失败"
+            alert.messageText = L("save.failed")
             alert.informativeText = error.localizedDescription
-            _ = presentAbovePins(alert.window) { alert.runModal() }
+            alert.window.level = .modalPanel
+            alert.runModal()
             restoreWindow()
         }
     }
 
-    @objc func cancelAction() {
+    @objc private func toggleToolbar() {
+        if isEditingPin { finishPinEditing() } else { beginPinEditing() }
+    }
+
+    @objc private func finishPinEditing() {
         guard isEditingPin, Self.sampler == nil else { return }
         finishTextEditing(commit: true)
-        if !annotations.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "确定取消编辑？"
-            alert.informativeText = "本次添加的标注将被丢弃，原图仍会保留在桌面上。"
-            alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
-            alert.addButton(withTitle: "取消编辑").hasDestructiveAction = true
-            let response = presentAbovePins(alert.window) { alert.runModal() }
-            guard response == .alertSecondButtonReturn else { return }
-        }
         isEditingPin = false
-        editingItem?.isEnabled = true
+        editingItem?.state = .off
         canvas.endEditingGesture()
-        annotations.removeAll()
-        canvas.annotations = []
-        undoStack.removeAll()
-        redoStack.removeAll()
-        annotationClipboard = nil
-        statusToken = UUID()
-        canvas.statusMessage = nil
         updateToolButtons()
         updateHistoryButtons()
         updateToolOptions()
@@ -1388,12 +1474,16 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     @objc private func recognizeText() {
         guard !isRecognizing else { return }
+        finishTextEditing(commit: true)
+        guard let image = renderedImage() else {
+            showStatus(L("ocr.retry"))
+            return
+        }
         isRecognizing = true
         ocrButton?.isEnabled = false
         ocrButton?.contentTintColor = .tertiaryLabelColor
-        showStatus("正在识别文字…")
+        showStatus(L("ocr.busy"))
 
-        let image = self.image
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let text = TextRecognizer.recognize(image)
             DispatchQueue.main.async {
@@ -1404,7 +1494,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
                 guard !text.isEmpty else {
                     NSSound.beep()
-                    self.showStatus("未识别到文字")
+                    self.showStatus(L("ocr.empty"))
                     return
                 }
 
@@ -1412,16 +1502,16 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
                 let lineCount = text.split(separator: "\n").count
-                self.showStatus("已识别 \(lineCount) 行，文字已复制")
+                self.showStatus(L("ocr.count", lineCount))
             }
         }
     }
 
-    private func showStatus(_ text: String) {
+    private func showStatus(_ text: String, duration: TimeInterval = 2.4) {
         let token = UUID()
         statusToken = token
         canvas.statusMessage = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self, self.statusToken == token else { return }
             self.canvas.statusMessage = nil
         }
@@ -1429,7 +1519,8 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
     private func handleEscape() {
         guard Self.sampler == nil else { return }
-        if isEditingPin { cancelAction() } else { close() }
+        if canvas.liveText?.deselect() == true { return }
+        if isEditingPin { finishPinEditing() } else { close() }
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -1438,6 +1529,10 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
             handleEscape()
             return true
         }
+
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "c",
+           copySelectedText() { return true }
 
         if !isEditingPin {
             if event.keyCode == 97 { beginPinEditing(); return true }
@@ -1448,7 +1543,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
                 default: break
                 }
             }
-            if event.keyCode == 36 || event.keyCode == 76 { copyAndClose(); return true }
+            if event.keyCode == 36 || event.keyCode == 76 { copyPin(); return true }
             return false
         }
 
@@ -1487,7 +1582,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         }
 
         if event.keyCode == 36 || event.keyCode == 76 {
-            copyAndClose()
+            copyPin()
             return true
         }
 
@@ -1516,7 +1611,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
 
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "c":
-            copyAndClose()
+            copyPin()
             return true
         case "s":
             saveAction()
@@ -1557,6 +1652,7 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
     }
 
     func windowWillClose(_ notification: Notification) {
+        canvas.stopLiveText()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -1566,6 +1662,11 @@ final class InlineEditorController: NSWindowController, NSWindowDelegate, NSText
         onClose?()
         onClose = nil
     }
+
+    @objc private func refreshFocus() { canvas.needsDisplay = true }
+
+    func windowDidBecomeKey(_ notification: Notification) { refreshFocus() }
+    func windowDidResignKey(_ notification: Notification) { refreshFocus() }
 
     func windowDidResize(_ notification: Notification) {
         layoutToolbar()

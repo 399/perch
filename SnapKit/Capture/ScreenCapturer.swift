@@ -9,18 +9,23 @@ enum CaptureError: LocalizedError {
     case imageUnavailable
     case underlying(String)
 
+    static func from(_ error: Error) -> CaptureError {
+        if let stream = error as? SCStreamError, stream.code == .userDeclined { return .permissionDenied }
+        return .underlying(error.localizedDescription)
+    }
+
     var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            return "没有屏幕录制权限，无法采集画面。"
+            return L("capture.denied")
         case .displayNotFound:
-            return "找不到对应的显示器。"
+            return L("capture.display")
         case .windowNotFound:
-            return "窗口已经关闭或不可采集。"
+            return L("capture.window")
         case .imageUnavailable:
-            return "截取到的图像为空。"
+            return L("capture.image")
         case .underlying(let message):
-            return "采集失败：\(message)"
+            return L("capture.failure", message)
         }
     }
 }
@@ -51,19 +56,26 @@ enum ScreenCapturer {
         do {
             return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            throw CaptureError.underlying(error.localizedDescription)
+            throw CaptureError.from(error)
         }
     }
 
     /// 只在一次选区冻结期间共享列表。查询失败时，下一块屏仍可重新查询。
     @MainActor
-    static func captureScreens(_ screens: [NSScreen]) async -> [CGDirectDisplayID: CGImage] {
+    static func captureScreens(_ screens: [NSScreen]) async throws -> [CGDirectDisplayID: CGImage] {
         var images: [CGDirectDisplayID: CGImage] = [:]
         var content: SCShareableContent?
         for screen in screens {
-            if content == nil { content = try? await shareableContent() }
-            guard let content else { continue }
-            images[screen.displayID] = try? await captureScreen(screen, content: content)
+            do {
+                if content == nil { content = try await shareableContent() }
+                guard let content else { continue }
+                images[screen.displayID] = try await captureScreen(screen, content: content)
+            } catch CaptureError.permissionDenied {
+                throw CaptureError.permissionDenied
+            } catch {
+                // 单屏失败时仍允许选择，确认选区后重新采集该屏。
+                continue
+            }
         }
         return images
     }
@@ -100,7 +112,7 @@ enum ScreenCapturer {
         do {
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } catch {
-            throw CaptureError.underlying(error.localizedDescription)
+            throw CaptureError.from(error)
         }
     }
 
@@ -124,7 +136,7 @@ enum ScreenCapturer {
         do {
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } catch {
-            throw CaptureError.underlying(error.localizedDescription)
+            throw CaptureError.from(error)
         }
     }
 

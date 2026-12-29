@@ -1,36 +1,11 @@
 import AppKit
 import Carbon.HIToolbox
 import ServiceManagement
-import UniformTypeIdentifiers
 
 enum SaveFormat: String, CaseIterable {
-    case png
-    case jpeg
-    case tiff
+    case automatic, png, jpeg
 
-    var title: String {
-        switch self {
-        case .png: return "PNG（无损）"
-        case .jpeg: return "JPEG（体积小）"
-        case .tiff: return "TIFF（无损）"
-        }
-    }
-
-    var fileExtension: String {
-        switch self {
-        case .png: return "png"
-        case .jpeg: return "jpg"
-        case .tiff: return "tiff"
-        }
-    }
-
-    var contentType: UTType {
-        switch self {
-        case .png: return .png
-        case .jpeg: return .jpeg
-        case .tiff: return .tiff
-        }
-    }
+    var title: String { L("format." + rawValue) }
 }
 
 /// 轻量偏好设置。全部落在 UserDefaults，不引入第三方依赖。
@@ -46,8 +21,8 @@ enum Prefs {
         static let copyAfterCapture = "behavior.copyAfterCapture"
         static let fastCapture = "behavior.fastCapture"
         static let saveDirectory = "behavior.saveDirectory"
+        static let onboardingStep = "app.onboardingStep"
         static let didOnboard = "app.didOnboard"
-        static let showDockIcon = "app.showDockIcon"
         static let cancelOnAppSwitch = "behavior.cancelOnAppSwitch"
         static let saveFormat = "behavior.saveFormat"
         static let retinaDownscale = "behavior.retinaDownscale"
@@ -114,7 +89,10 @@ enum Prefs {
     /// 快速截图：跳过桌面编辑浮层。等价于取消「截图完成之后 → 显示」。
     static var fastCapture: Bool {
         get { !showAfterCapture }
-        set { showAfterCapture = !newValue }
+        set {
+            showAfterCapture = !newValue
+            if newValue { copyAfterCapture = true }
+        }
     }
 
     /// 截图完成之后是否在原位显示浮层。
@@ -135,7 +113,6 @@ enum Prefs {
         }
     }
 
-    /// 截图完成之后是否自动写入剪贴板。
     static var language: AppLanguage {
         get { AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .system }
         set { defaults.set(newValue.rawValue, forKey: Key.language) }
@@ -155,7 +132,7 @@ enum Prefs {
     static var saveFormat: SaveFormat {
         get {
             guard let raw = defaults.string(forKey: Key.saveFormat),
-                  let format = SaveFormat(rawValue: raw) else { return .png }
+                  let format = SaveFormat(rawValue: raw) else { return .automatic }
             return format
         }
         set { defaults.set(newValue.rawValue, forKey: Key.saveFormat) }
@@ -167,10 +144,18 @@ enum Prefs {
         set { defaults.set(newValue, forKey: Key.retinaDownscale) }
     }
 
-    /// 没有显式选择目录时，自动保存落到桌面。
     static var defaultSaveDirectory: URL {
-        FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
+        URL.documentsDirectory.appendingPathComponent("perch", isDirectory: true)
+    }
+
+    static var saveLocationTitle: String {
+        (effectiveSaveDirectory.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    static func prepareSaveDirectory() throws -> URL {
+        let url = effectiveSaveDirectory
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
     }
 
     static var effectiveSaveDirectory: URL {
@@ -204,10 +189,9 @@ enum Prefs {
         set { defaults.set(newValue, forKey: Key.cancelOnAppSwitch) }
     }
 
-    /// 开发期默认在 Dock 显示图标；日常可关掉，只留菜单栏。
-    static var showDockIcon: Bool {
-        get { defaults.object(forKey: Key.showDockIcon) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Key.showDockIcon) }
+    static var onboardingStep: Int {
+        get { defaults.integer(forKey: Key.onboardingStep) }
+        set { defaults.set(newValue, forKey: Key.onboardingStep) }
     }
 
     static var didOnboard: Bool {

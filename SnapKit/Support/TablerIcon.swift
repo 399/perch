@@ -13,11 +13,14 @@ enum TablerIcon: String, CaseIterable {
     case text = "letter-a"
     case mosaic = "grain"
     case ocr = "text-recognition"
+    case confirm = "check"
+    case clear = "eraser"
     case undo = "arrow-back-up"
     case redo = "arrow-forward-up"
     case save = "device-floppy"
     case copy = "copy"
     case close = "x"
+    case pin = "pin"
     case appIcon = "screenshot"
     case settingsTab = "settings"
     case keyboardTab = "keyboard"
@@ -101,6 +104,19 @@ enum TablerIcon: String, CaseIterable {
             <path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2 -2v-2"/><path d="M12 16v-7"/><path d="M9 9h6"/>
             </svg>
             """
+        case .confirm:
+            return """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12l5 5l10 -10" />
+            </svg>
+            """
+        case .clear:
+            return """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3" />
+            <path d="M18 13.3l-6.3 -6.3" />
+            </svg>
+            """
         case .undo:
             return """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -141,6 +157,14 @@ enum TablerIcon: String, CaseIterable {
             return """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M12 9h.01"/><path d="M11 12h1v4h1"/>
+            </svg>
+            """
+        case .pin:
+            return """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4" />
+            <path d="M9 15l-4.5 4.5" />
+            <path d="M14.5 4l5.5 5.5" />
             </svg>
             """
         case .appIcon:

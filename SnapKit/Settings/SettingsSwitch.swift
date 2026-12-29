@@ -7,8 +7,7 @@ import QuartzCore
 final class SettingsSwitch: NSControl {
     private let track = CAGradientLayer()
     private let knob = CAGradientLayer()
-    private var isOn = false
-    private var onChange: ((Bool) -> Void)?
+    private(set) var isOn = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -59,18 +58,16 @@ final class SettingsSwitch: NSControl {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        setOn(!isOn, animated: true)
-        onChange?(isOn)
-        sendAction(action, to: target)
+        _ = toggle()
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func accessibilityPerformPress() -> Bool {
+    override func accessibilityPerformPress() -> Bool { toggle() }
+
+    private func toggle() -> Bool {
         guard isEnabled else { return false }
         setOn(!isOn, animated: true)
-        onChange?(isOn)
         sendAction(action, to: target)
         return true
     }
@@ -81,8 +78,6 @@ final class SettingsSwitch: NSControl {
         setAccessibilityValue(on ? 1 : 0)
         updateColors(animated: animated)
     }
-
-    var isOnForDiagnostics: Bool { isOn }
 
     private func updateColors(animated: Bool) {
         let duration: CFTimeInterval = animated ? 0.18 : 0
@@ -99,8 +94,6 @@ final class SettingsSwitch: NSControl {
         CATransaction.begin()
         CATransaction.setAnimationDuration(duration)
         track.colors = colors
-        track.borderWidth = isOn ? 0 : 0
-        track.borderColor = NSColor.clear.cgColor
         knob.colors = [
             NSColor.white.cgColor,
             NSColor(srgbRed: 247.0 / 255.0, green: 247.0 / 255.0, blue: 247.0 / 255.0, alpha: 1).cgColor
@@ -231,18 +224,19 @@ final class SettingsPopUpButton: SettingsButton {
     private var titles: [String] = []
     private(set) var indexOfSelectedItem = -1
     var numberOfItems: Int { titles.count }
+    private let preferredWidth: CGFloat
     private let arrow = NSImageView()
     private var list: SettingsListPanel?
     private var outsideClick: Any?
 
-    init() {
+    init(width: CGFloat = 172) {
+        preferredWidth = width
         super.init(title: "", target: nil, action: nil)
-        widthAnchor.constraint(equalToConstant: 172).isActive = true
+        widthAnchor.constraint(equalToConstant: width).isActive = true
         alignment = .left
         arrow.image = TablerIcon.chevronDown.image(pointSize: 16)
-        arrow.contentTintColor = SettingsTheme.secondaryText
+        arrow.contentTintColor = .labelColor
         arrow.translatesAutoresizingMaskIntoConstraints = false
-        arrow.wantsLayer = true
         addSubview(arrow)
         NSLayoutConstraint.activate([arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
                                      arrow.centerYAnchor.constraint(equalTo: centerYAnchor)])
@@ -252,7 +246,7 @@ final class SettingsPopUpButton: SettingsButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 172, height: 32) }
+    override var intrinsicContentSize: NSSize { NSSize(width: preferredWidth, height: 32) }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     func addItems(withTitles items: [String]) {
         titles.append(contentsOf: items)
@@ -300,21 +294,6 @@ final class SettingsPopUpButton: SettingsButton {
     private func setOpen(_ value: Bool) {
         expanded = value
         setAccessibilityExpanded(value)
-        guard let layer = arrow.layer else { return }
-        let x = arrow.bounds.width * (0.5 - layer.anchorPoint.x)
-        let y = arrow.bounds.height * (0.5 - layer.anchorPoint.y)
-        let angle: CGFloat = value ? .pi : 0
-        let transform = CATransform3DRotate(CATransform3DMakeTranslation(x, y, 0), angle, 0, 0, 1)
-        let target = CATransform3DTranslate(transform, -x, -y, 0)
-        let rotation = CABasicAnimation(keyPath: "transform")
-        rotation.fromValue = layer.presentation()?.transform ?? layer.transform
-        rotation.toValue = target
-        rotation.duration = 0.2
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = target
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { layer.add(rotation, forKey: "expand") }
-        CATransaction.commit()
     }
     override func keyDown(with event: NSEvent) {
         if [36, 125, 126].contains(event.keyCode) { performClick(nil) } else { super.keyDown(with: event) }

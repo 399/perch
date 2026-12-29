@@ -107,19 +107,19 @@ final class SelectionView: NSView {
                     drawRegionChrome(hole, in: ctx)
                 } else if let hole, let hit = hoverWindow {
                     let hint = mode == .ocr
-                        ? "单击识别窗口 · 拖拽选择文字"
-                        : "单击截取窗口 · 拖拽自由选择"
+                        ? L("selection.windowOCR")
+                        : L("selection.windowRegion")
                     drawWindowChrome(hole, hit: hit, hint: hint)
                 } else if mode == .ocr {
-                    drawBottomHint("拖拽选择文字区域 · Esc 取消")
+                    drawBottomHint(L("selection.ocr"))
                 } else {
-                    drawHint("拖拽选择区域 · 单击窗口直接截取 · Esc 取消")
+                    drawHint(L("selection.region"))
                 }
             case .window:
                 if let hole, let hit = hoverWindow {
-                    drawWindowChrome(hole, hit: hit, hint: "单击选择窗口")
+                    drawWindowChrome(hole, hit: hit, hint: L("selection.window"))
                 } else {
-                    drawHint("点击选择窗口 · Esc 取消")
+                    drawHint(L("selection.click"))
                 }
             }
         }
@@ -275,7 +275,7 @@ final class SelectionView: NSView {
         if let sample {
             colorText = colorFormat == .hex ? sample.hex : sample.rgb
         } else {
-            colorText = "取色不可用"
+            colorText = L("selection.color")
         }
 
         let px: Int
@@ -290,7 +290,7 @@ final class SelectionView: NSView {
         }
 
         let coordText = "X \(px)  Y \(py) px"
-        let hintText = copyFlashText ?? "⇧ \(colorFormat == .hex ? "RGB" : "HEX") · C 复制并退出"
+        let hintText = copyFlashText ?? L("selection.copy", colorFormat == .hex ? "RGB" : "HEX")
 
         let colorAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),

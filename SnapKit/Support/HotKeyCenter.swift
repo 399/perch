@@ -18,8 +18,6 @@ enum HotKeyState {
     case awaitingVerification
     /// 本应用已注册，并且最近一次真实按键已由本应用收到。
     case verified
-    /// 无输入监控权限，无法完成“实际按下”验证。
-    case permissionRequired
     /// 本应用注册成功，但与系统符号快捷键相同，按下时系统可能优先。
     case systemConflict
     /// Carbon 注册失败。
@@ -35,6 +33,7 @@ final class HotKeyCenter {
     private struct Registration {
         let ref: EventHotKeyRef
         let handler: () -> Void
+        let received: (() -> Void)?
         var lastPress: TimeInterval?
     }
 
@@ -66,6 +65,7 @@ final class HotKeyCenter {
                 guard status == noErr else { return status }
                 let center = Unmanaged<HotKeyCenter>.fromOpaque(userData).takeUnretainedValue()
                 guard hotKeyID.signature == center.signature else { return OSStatus(eventNotHandledErr) }
+                center.registrations[hotKeyID.id]?.received?()
                 center.dispatch(id: hotKeyID.id, timestamp: GetEventTime(event))
                 return noErr
             },
@@ -78,7 +78,7 @@ final class HotKeyCenter {
 
     /// 注册成功返回 token，失败（多为快捷键被占用）返回 nil。
     @discardableResult
-    func register(_ combo: KeyCombo, handler: @escaping () -> Void) -> UInt32? {
+    func register(_ combo: KeyCombo, received: (() -> Void)? = nil, handler: @escaping () -> Void) -> UInt32? {
         guard combo.isValid else { return nil }
         // 同一个组合只注册一次，避免自己和自己冲突。
         guard !isRegistered(combo) else { return nil }
@@ -95,7 +95,7 @@ final class HotKeyCenter {
         )
         guard status == noErr, let ref else { return nil }
         nextID += 1
-        registrations[id] = Registration(ref: ref, handler: handler)
+        registrations[id] = Registration(ref: ref, handler: handler, received: received)
         combos[id] = combo
         return id
     }

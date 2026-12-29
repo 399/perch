@@ -26,6 +26,16 @@ private enum EditHandle: CaseIterable {
 /// 原位标注画布：截图按屏幕原始位置绘制，不压暗桌面；截图带阴影，可拖动和滚轮缩放。
 final class InlineCanvasView: NSView {
     let sourceImage: CGImage
+    private(set) var liveText: PinTextSelection?
+
+    func enableLiveText() {
+        if liveText == nil { liveText = PinTextSelection(canvas: self) }
+    }
+
+    func stopLiveText() {
+        liveText?.stop()
+        liveText = nil
+    }
 
     /// 截图在视图坐标里的位置（视图铺满目标屏幕）。
     var imageRect: CGRect {
@@ -35,12 +45,14 @@ final class InlineCanvasView: NSView {
                 window?.invalidateCursorRects(for: self)
             }
             needsDisplay = true
+            liveText?.frame = imageRect
             onImageRectChange?()
         }
     }
 
     var annotations: [Annotation] = [] {
         didSet {
+            liveText?.update(self, changed: true)
             if let selectedIndex, !annotations.indices.contains(selectedIndex) {
                 self.selectedIndex = nil
             }
@@ -65,6 +77,7 @@ final class InlineCanvasView: NSView {
     var tool: AnnotationTool = .select {
         didSet {
             guard oldValue != tool else { return }
+            liveText?.update(self)
             clearHover()
             if let selectedIndex, annotations[selectedIndex].tool != tool { self.selectedIndex = nil }
             window?.invalidateCursorRects(for: self)
@@ -83,6 +96,7 @@ final class InlineCanvasView: NSView {
     /// 文字输入期间暂停悬停高亮。
     var isEditingText = false {
         didSet {
+            liveText?.update(self)
             if isEditingText { setHovered(nil) }
         }
     }
@@ -161,6 +175,9 @@ final class InlineCanvasView: NSView {
         if moveStartPoint != nil { return (.closedHand, nil) }
         if editIndex != nil { return (.arrow, nil) }
         if draft != nil { return (.crosshair, nil) }
+        if liveText?.containsText(at: point) == true {
+            return (NSEvent.modifierFlags.contains(.option) ? .openHand : .iBeam, nil)
+        }
         guard imageRect.contains(point), !isEditingText, tool != .select else { return (.arrow, nil) }
         if editHandle(at: point) != nil { return (.arrow, selectedIndex) }
         if let index = topmostIndex(at: imagePoint(from: point)) { return (.arrow, index) }
@@ -200,7 +217,7 @@ final class InlineCanvasView: NSView {
     private func updateHover(at point: CGPoint) {
         guard !isMouseDown else { return }
         // 输入框和工具条控件由 AppKit 管理自己的光标。
-        if let child = subviews.last(where: { !$0.isHidden && $0.frame.contains(point) }) {
+        if let child = subviews.last(where: { $0 !== liveText && !$0.isHidden && $0.frame.contains(point) }) {
             setHovered(nil)
             let hit = child.hitTest(point)
             if hit is NSTextView || (hit as? NSTextField)?.isEditable == true { NSCursor.iBeam.set() }
@@ -229,9 +246,12 @@ final class InlineCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // 外部投影由透明窗口统一生成，画布只绘制图片和内容。
+        // 仅在屏幕上绘制焦点投影，不进入导出位图。
         let transforming = isZooming || moveStartPoint != nil
         ctx.saveGState()
+        let focused = window?.isKeyWindow == true && NSApp.isActive
+        let shadow = focused ? NSColor.systemBlue.withAlphaComponent(0.64) : NSColor.black.withAlphaComponent(0.34)
+        ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 14, color: shadow.cgColor)
         ctx.interpolationQuality = transforming ? .medium : .high
         ctx.draw(sourceImage, in: imageRect)
         ctx.restoreGState()
@@ -310,6 +330,7 @@ final class InlineCanvasView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard imageRect.contains(point) else { return }
 
+        liveText?.deselect()
         isMouseDown = true
         setHovered(nil)
         // 浮层在无焦点时仍然可见；点击截图本身时把焦点拿回来。
@@ -1202,7 +1223,7 @@ final class InlineCanvasView: NSView {
     }
 
     private func showZoomStatus(_ percent: Int) {
-        zoomStatus = "缩放 \(percent)%"
+        zoomStatus = L("editor.zoom", percent)
         needsDisplay = true
         let token = UUID()
         zoomStatusToken = token

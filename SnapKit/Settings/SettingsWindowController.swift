@@ -226,16 +226,15 @@ private final class SettingsTabButton: NSButton {
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    var onHotKeysChanged: (() -> Void)?
-    var onRecordingChanged: ((Bool) -> Void)?
-    var onFastCaptureChanged: (() -> Void)?
+    private let shortcuts: ShortcutController
+    var onShowOnboarding: (() -> Void)?
     var onClose: (() -> Void)?
 
-    private lazy var regionRecorder = HotKeyRecorderView(combo: Prefs.regionHotKey)
-    private lazy var windowRecorder = HotKeyRecorderView(combo: Prefs.windowHotKey)
-    private lazy var fullscreenRecorder = HotKeyRecorderView(combo: Prefs.fullscreenHotKey)
-    private lazy var ocrRecorder = HotKeyRecorderView(combo: Prefs.ocrHotKey)
-    private lazy var pinRecorder = HotKeyRecorderView(combo: Prefs.pinHotKey)
+    private lazy var regionRecorder = shortcuts.recorder(for: .region)
+    private lazy var windowRecorder = shortcuts.recorder(for: .window)
+    private lazy var fullscreenRecorder = shortcuts.recorder(for: .fullscreen)
+    private lazy var ocrRecorder = shortcuts.recorder(for: .ocr)
+    private lazy var pinRecorder = shortcuts.recorder(for: .pin)
 
     private var tabButtons: [SettingsTabButton] = []
     private var selectedTab = 0
@@ -249,17 +248,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let retinaSwitch = SettingsSwitch()
     private let launchSwitch = SettingsSwitch()
     private let fastCaptureSwitch = SettingsSwitch()
-    private let languagePopup = SettingsPopUpButton()
+    private let languagePopup = SettingsPopUpButton(width: 110)
 
     private let permissionLabel = NSTextField(labelWithString: "")
-    private let permissionButton = SettingsButton(title: "打开系统设置", target: nil, action: nil)
+    private let permissionButton = SettingsButton(title: L("open.settings"), target: nil, action: nil)
     private let hotKeyPermissionHint = NSTextField(wrappingLabelWithString: "")
     private let hotKeyPermissionStatus = NSTextField(labelWithString: "")
-    private let hotKeyPermissionButton = SettingsButton(title: "打开系统设置", target: nil, action: nil)
-    private let hotKeyCheckButton = SettingsButton(title: "检测快捷键", target: nil, action: nil)
+    private let hotKeyPermissionButton = SettingsButton(title: L("open.settings"), target: nil, action: nil)
+    private let hotKeyCheckButton = SettingsButton(title: L("key.check"), target: nil, action: nil)
     private var chooseButton: SettingsButton?
     private var openSystemSettingsHandlerForDiagnostics: (() -> Void)?
-    private let dockSwitch = SettingsSwitch()
     private let cancelOnSwitch = SettingsSwitch()
 
     private lazy var regionStatus = NSTextField(labelWithString: "")
@@ -267,9 +265,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private lazy var fullscreenStatus = NSTextField(labelWithString: "")
     private lazy var ocrStatus = NSTextField(labelWithString: "")
     private lazy var pinStatus = NSTextField(labelWithString: "")
-    private lazy var conflictHint = NSTextField(labelWithString: "")
     private var states: [HotKeySlot: HotKeyState] = [:]
-    private var conflictHintRow: NSTextField?
     private var generalStack: NSStackView?
     private var shortcutStack: NSStackView?
     private var aboutStack: NSStackView?
@@ -278,7 +274,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// 各页内容 fitting 后由 showTab 调整窗口高度，避免固定高度留白。
     private var isAdjustingWindowHeight = false
 
-    init() {
+    init(shortcuts: ShortcutController? = nil) {
+        self.shortcuts = shortcuts ?? ShortcutController()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 530, height: 540),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -286,7 +283,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         super.init(window: window)
-        window.title = "Perch · \(Localization.text("设置", "Settings"))"
+        window.title = "Perch · \(L("settings"))"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.backgroundColor = SettingsTheme.contentBackground
@@ -331,9 +328,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tabs.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(tabs)
         let tabSpecs: [(String, TablerIcon)] = [
-            (Localization.text("通用", "General"), .settingsTab),
-            (Localization.text("快捷键", "Shortcuts"), .keyboardTab),
-            (Localization.text("关于", "About"), .aboutTab)
+            (L("general"), .settingsTab),
+            (L("shortcuts"), .keyboardTab),
+            (L("about"), .aboutTab)
         ]
         for (index, spec) in tabSpecs.enumerated() {
             let button = SettingsTabButton(
@@ -426,7 +423,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pathLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let chooseButton = SettingsButton(
-            title: "选择…",
+            title: L("choose"),
             target: self,
             action: #selector(chooseDirectory)
         )
@@ -437,38 +434,36 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pathRow.spacing = 8
 
         formatPopup.addItems(withTitles: SaveFormat.allCases.map(\.title))
-        languagePopup.selectItem(at: AppLanguage.allCases.firstIndex(of: Prefs.language) ?? 0)
         formatPopup.target = self
         formatPopup.action = #selector(changeFormat(_:))
-        formatPopup.setAccessibilityLabel("保存格式")
+        formatPopup.setAccessibilityLabel(L("save.format"))
+        formatPopup.toolTip = L("format.hint")
         formatPopup.translatesAutoresizingMaskIntoConstraints = false
 
         retinaSwitch.target = self
         retinaSwitch.action = #selector(toggleRetina)
-        retinaSwitch.setAccessibilityLabel("按 1 倍分辨率保存")
+        retinaSwitch.setAccessibilityLabel(L("save.1x"))
 
         languagePopup.addItems(withTitles: AppLanguage.allCases.map(\.title))
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
-        languagePopup.widthAnchor.constraint(equalToConstant: 110).isActive = true
         languagePopup.target = self
         languagePopup.action = #selector(changeLanguage(_:))
-        languagePopup.setAccessibilityLabel("Language")
-        languagePopup.translatesAutoresizingMaskIntoConstraints = false
+        languagePopup.setAccessibilityLabel(L("language"))
 
         let languageCard = settingsCard(
-            title: Localization.text("语言", "Language"),
-            rows: [settingsRow(Localization.text("界面语言", "Interface language"), control: languagePopup)]
+            title: L("language"),
+            rows: [settingsRow(L("interface.language"), control: languagePopup)]
         )
         stack.addArrangedSubview(languageCard)
 
         let saveCard = settingsCard(
-            title: Localization.text("保存", "Save"),
+            title: L("save"),
             rows: [
-                settingsRow(Localization.text("截图保存位置", "Screenshot location"), control: pathRow),
-                settingsRow(Localization.text("保存格式", "File format"), control: formatPopup),
+                settingsRow(L("save.location"), control: pathRow),
+                settingsRow(L("save.format"), control: formatPopup),
                 settingsRow(
-                    Localization.text("按 1 倍分辨率保存", "Save at 1x resolution"),
-                    description: Localization.text("Retina 截图保存时缩回 1 倍，与屏幕所见尺寸一致，文件更小", "Scale Retina captures down to the screen size for smaller files"),
+                    L("save.1x"),
+                    description: L("save.1x.detail"),
                     control: retinaSwitch
                 )
             ]
@@ -477,35 +472,32 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         launchSwitch.target = self
         launchSwitch.action = #selector(toggleLaunchAtLogin(_:))
-        launchSwitch.setAccessibilityLabel("登录时自动启动")
+        launchSwitch.setAccessibilityLabel(L("login.a11y"))
 
         fastCaptureSwitch.target = self
         fastCaptureSwitch.action = #selector(toggleFastCapture(_:))
-        fastCaptureSwitch.setAccessibilityLabel("快捷截图")
+        fastCaptureSwitch.setAccessibilityLabel(L("quick"))
 
         let captureCard = settingsCard(
-            title: Localization.text("截图", "Capture"),
+            title: L("capture"),
             rows: [
                 settingsRow(
-                    Localization.text("快捷截图", "Quick capture"),
-                    description: Localization.text("截图后直接复制，不打开编辑浮层", "Copy captures directly without opening the editor"),
+                    L("quick"),
+                    description: L("quick.detail"),
                     control: fastCaptureSwitch
                 ),
                 settingsRow(
-                    Localization.text("登录启动", "Launch at login"),
-                    description: Localization.text("登录电脑时自动启动 Perch", "Launch Perch when you log in"),
+                    L("login"),
+                    description: L("login.detail"),
                     control: launchSwitch
                 )
             ]
         )
         stack.addArrangedSubview(captureCard)
 
-        dockSwitch.target = self
-        dockSwitch.action = #selector(toggleDockIcon(_:))
-        dockSwitch.setAccessibilityLabel("在 Dock 中显示图标")
         cancelOnSwitch.target = self
         cancelOnSwitch.action = #selector(toggleCancelOnSwitch(_:))
-        cancelOnSwitch.setAccessibilityLabel("切换到其他应用时取消当前选区")
+        cancelOnSwitch.setAccessibilityLabel(L("switch.a11y"))
 
         permissionLabel.font = .systemFont(ofSize: 12)
         permissionButton.target = self
@@ -516,21 +508,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         permissionRow.spacing = 8
 
         let appCard = settingsCard(
-            title: Localization.text("应用", "App"),
+            title: L("app"),
             rows: [
                 settingsRow(
-                    Localization.text("Dock 图标", "Dock icon"),
-                    description: Localization.text("菜单栏常驻，可隐藏 Dock 图标", "Keep the menu bar item and optionally hide the Dock icon"),
-                    control: dockSwitch
-                ),
-                settingsRow(
-                    Localization.text("切换应用", "App switching"),
-                    description: Localization.text("只影响未完成的选区，不影响贴图", "Only affects unfinished selections, not pinned images"),
+                    L("switch"),
+                    description: L("switch.detail"),
                     control: cancelOnSwitch
                 ),
                 settingsRow(
-                    Localization.text("屏幕录制", "Screen Recording"),
-                    description: Localization.text("区域、窗口截图需要此权限", "Required for region and window capture"),
+                    L("screen"),
+                    description: L("screen.detail"),
                     control: permissionRow
                 )
             ]
@@ -545,7 +532,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let stack = pageStack(in: shortcutPage)
         shortcutStack = stack
 
-        hotKeyPermissionHint.stringValue = Localization.text("如果快捷键无响应，请打开系统设置并允许 Perch 使用输入监控。", "If shortcuts do not respond, open System Settings and allow Perch under Input Monitoring.")
+        hotKeyPermissionHint.stringValue = L("input.explain")
         hotKeyPermissionHint.font = .systemFont(ofSize: 12)
         hotKeyPermissionHint.textColor = SettingsTheme.secondaryText
         hotKeyPermissionHint.maximumNumberOfLines = 0
@@ -577,40 +564,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         hotKeyInfo.translatesAutoresizingMaskIntoConstraints = false
 
         let hotkeyRows: [NSView] = [
-            settingsRow(Localization.text("区域截图", "Region capture"), description: Localization.text("拖拽框选屏幕任意区域", "Drag to select any screen region"), control: recorderRow(regionRecorder, regionStatus)),
-            settingsRow(Localization.text("窗口截图", "Window capture"), description: Localization.text("自动捕捉鼠标所在窗口", "Capture the window under the pointer"), control: recorderRow(windowRecorder, windowStatus)),
-            settingsRow(Localization.text("全屏截图", "Full screen capture"), description: Localization.text("截取整个屏幕", "Capture the entire screen"), control: recorderRow(fullscreenRecorder, fullscreenStatus)),
-            settingsRow(Localization.text("文字识别", "OCR"), description: Localization.text("识别屏幕选定区域中的文字", "Recognize text in the selected screen region"), control: recorderRow(ocrRecorder, ocrStatus)),
-            settingsRow(Localization.text("快捷贴图", "Quick pin"), description: Localization.text("将剪贴板内容快速贴在桌面", "Pin clipboard content to the desktop"), control: recorderRow(pinRecorder, pinStatus))
+            settingsRow(L("region"), description: L("region.detail"), control: recorderRow(regionRecorder, regionStatus)),
+            settingsRow(L("window.capture"), description: L("window.detail"), control: recorderRow(windowRecorder, windowStatus)),
+            settingsRow(L("fullscreen"), description: L("fullscreen.detail"), control: recorderRow(fullscreenRecorder, fullscreenStatus)),
+            settingsRow(L("ocr"), description: L("ocr.detail"), control: recorderRow(ocrRecorder, ocrStatus)),
+            settingsRow(L("pin"), description: L("pin.detail"), control: recorderRow(pinRecorder, pinStatus))
         ]
         let hotkeyCard = settingsCard(title: nil, rows: hotkeyRows)
         stack.addArrangedSubview(hotKeyInfo)
         stack.addArrangedSubview(hotkeyCard)
 
-        conflictHint.font = .systemFont(ofSize: 12, weight: .medium)
-        conflictHint.textColor = .systemRed
-        conflictHint.maximumNumberOfLines = 0
-        conflictHint.preferredMaxLayoutWidth = 440
-        conflictHint.translatesAutoresizingMaskIntoConstraints = false
-        conflictHint.isHidden = true
-        conflictHintRow = conflictHint
-        stack.addArrangedSubview(conflictHint)
-
-        // demo 的快捷键页只有「全局快捷键」一张卡；输入监控权限不再占一张卡，
-        // 保持页面盒子和 demo 1:1（冲突状态仍通过 conflictHint 展示）。
         for view in stack.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -52).isActive = true
         }
     }
 
     @objc private func checkAllHotKeys() {
-        onHotKeysChanged?()
+        shortcuts.refresh(retest: true)
         refreshHotKeyStatus()
         showHotKeyFeedback()
     }
 
     @objc private func openInputPermissionSettings() {
-        InputPermission.openSystemSettings()
+        PermissionGuide.present(.input)
     }
 
     private func showHotKeyFeedback() {
@@ -632,7 +608,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         panel.contentView?.layer?.backgroundColor = SettingsTheme.cardBackground.cgColor
         panel.contentView?.layer?.borderWidth = 1
         panel.contentView?.layer?.borderColor = SettingsTheme.separator.cgColor
-        let label = NSTextField(labelWithString: Localization.text("快捷键状态已更新", "Shortcut status updated"))
+        let label = NSTextField(labelWithString: L("key.updated"))
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = SettingsTheme.primaryText
         label.alignment = .center
@@ -651,6 +627,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             if self?.feedbackPanel === panel { self?.feedbackPanel = nil }
         }
     }
+
+    private lazy var guideButton = SettingsButton(title: L("about.guide"), target: self, action: #selector(openGuide))
+
+    @objc private func openGuide() { onShowOnboarding?() }
+
+    func selectAbout() { showTab(2) }
 
     private func buildAboutPage() {
         let stack = pageStack(in: aboutPage)
@@ -674,13 +656,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         name.heightAnchor.constraint(equalToConstant: 26).isActive = true
         stack.addArrangedSubview(name)
 
-        let version = NSTextField(labelWithString: "版本 \(appVersion)")
+        let version = NSTextField(labelWithString: L("settings.version", appVersion))
         version.font = .systemFont(ofSize: 12)
         version.textColor = SettingsTheme.secondaryText
         version.heightAnchor.constraint(equalToConstant: 17).isActive = true
         stack.addArrangedSubview(version)
 
-        let subtitle = NSTextField(labelWithString: Localization.text("原生 macOS 截图与标注工具", "Native macOS capture and annotation tool"))
+        let subtitle = NSTextField(labelWithString: L("about.subtitle"))
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.textColor = SettingsTheme.secondaryText
         subtitle.heightAnchor.constraint(equalToConstant: 17).isActive = true
@@ -701,17 +683,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         project.attributedTitle = NSAttributedString(string: project.title, attributes: [
             .font: NSFont.systemFont(ofSize: 12), .foregroundColor: SettingsTheme.link
         ])
-        project.toolTip = "在浏览器中打开项目地址"
+        project.toolTip = L("project.open")
 
-        grid.addArrangedSubview(aboutRow(Localization.text("项目地址", "Project"), project))
-        grid.addArrangedSubview(aboutRow(Localization.text("作者", "Author"), valueLabel("山久久")))
-        grid.addArrangedSubview(aboutRow(Localization.text("许可证", "License"), valueLabel("MIT")))
+        grid.addArrangedSubview(aboutRow(L("project"), project))
+        grid.addArrangedSubview(aboutRow(L("author"), valueLabel("山久久")))
+        grid.addArrangedSubview(aboutRow(L("license"), valueLabel("MIT")))
 
         stack.addArrangedSubview(grid)
         // demo: .grid { margin-top:4px }，间距在页面 gap 12 之外再多 4。
         stack.setCustomSpacing(16, after: subtitle)
 
-        // 关于页只保留可复制的常规文本和真正的链接，不添加状态性 footer。
+        stack.addArrangedSubview(guideButton)
         for label in grid.arrangedSubviews.flatMap({ $0.subviews }).compactMap({ $0 as? NSTextField }) {
             label.isSelectable = true
         }
@@ -827,91 +809,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         return label
     }
 
-    private func wireActions() {
-        regionRecorder.onChange = { [weak self] combo in
-            Prefs.regionHotKey = combo
-            self?.onHotKeysChanged?()
-        }
-        windowRecorder.onChange = { [weak self] combo in
-            Prefs.windowHotKey = combo
-            self?.onHotKeysChanged?()
-        }
-        fullscreenRecorder.onChange = { [weak self] combo in
-            Prefs.fullscreenHotKey = combo
-            self?.onHotKeysChanged?()
-        }
-        ocrRecorder.onChange = { [weak self] combo in
-            Prefs.ocrHotKey = combo
-            self?.onHotKeysChanged?()
-        }
-        pinRecorder.onChange = { [weak self] combo in
-            Prefs.pinHotKey = combo
-            self?.onHotKeysChanged?()
-        }
-
-        for recorder in [regionRecorder, windowRecorder, fullscreenRecorder, ocrRecorder, pinRecorder] {
-            recorder.onRecordingChanged = { [weak self, weak recorder] recording in
-                guard let self else { return }
-                if recording, let recorder {
-                    self.cancelOtherRecordings(except: recorder)
-                }
-                self.onRecordingChanged?(recording)
-            }
-        }
-
-        regionRecorder.validate = { [weak self] combo in
-            self?.validate(combo, for: .region)
-        }
-        windowRecorder.validate = { [weak self] combo in
-            self?.validate(combo, for: .window)
-        }
-        fullscreenRecorder.validate = { [weak self] combo in
-            self?.validate(combo, for: .fullscreen)
-        }
-        ocrRecorder.validate = { [weak self] combo in
-            self?.validate(combo, for: .ocr)
-        }
-        pinRecorder.validate = { [weak self] combo in
-            self?.validate(combo, for: .pin)
-        }
-    }
-
-    private func cancelOtherRecordings(except keep: HotKeyRecorderView) {
-        for recorder in [regionRecorder, windowRecorder, fullscreenRecorder, ocrRecorder, pinRecorder]
-        where recorder !== keep {
-            recorder.cancelRecordingSilently()
-        }
-    }
-
     func updateHotKeyStates(_ map: [HotKeySlot: HotKeyState]) {
         states = map
         refreshHotKeyStatus()
     }
 
-    private func validate(_ combo: KeyCombo, for slot: HotKeySlot) -> String? {
-        let others: [KeyCombo]
-        switch slot {
-        case .region:
-            others = [Prefs.windowHotKey, Prefs.fullscreenHotKey, Prefs.ocrHotKey, Prefs.pinHotKey]
-        case .window:
-            others = [Prefs.regionHotKey, Prefs.fullscreenHotKey, Prefs.ocrHotKey, Prefs.pinHotKey]
-        case .fullscreen:
-            others = [Prefs.regionHotKey, Prefs.windowHotKey, Prefs.ocrHotKey, Prefs.pinHotKey]
-        case .ocr:
-            others = [Prefs.regionHotKey, Prefs.windowHotKey, Prefs.fullscreenHotKey, Prefs.pinHotKey]
-        case .pin:
-            others = [Prefs.regionHotKey, Prefs.windowHotKey, Prefs.fullscreenHotKey, Prefs.ocrHotKey]
-        }
-        if !combo.isValid { return "无法注册" }
-        if others.contains(where: { $0.isValid && $0 == combo }) { return "与另一项重复" }
-        if SystemHotKeys.isTaken(combo) { return "系统快捷键占用" }
-        return HotKeyCenter.shared.canRegister(combo) ? nil : "无法注册"
-    }
-
     private func recorderRow(_ recorder: NSView, _ status: NSTextField) -> NSStackView {
         status.font = .systemFont(ofSize: 11, weight: .medium)
         status.setContentHuggingPriority(.required, for: .horizontal)
-        status.toolTip = Localization.text("设置后请按一次快捷键完成真实检测；没有响应通常表示权限不足或被其他应用占用。", "Press the shortcut once after changing it to verify it. No response usually means missing permission or another app is using it.")
+        status.toolTip = L("key.tip")
         let stack = NSStackView(views: [recorder, status])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -928,23 +834,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             pinRecorder.combo = Prefs.pinHotKey
         }
 
-        if let directory = Prefs.saveDirectory {
-            pathLabel.stringValue = (directory.path as NSString).abbreviatingWithTildeInPath
-        } else {
-            pathLabel.stringValue = Localization.text("桌面（默认）", "Desktop (default)")
-        }
+        pathLabel.stringValue = Prefs.saveLocationTitle
+        pathLabel.toolTip = Prefs.effectiveSaveDirectory.path
         formatPopup.selectItem(at: SaveFormat.allCases.firstIndex(of: Prefs.saveFormat) ?? 0)
         retinaSwitch.setOn(Prefs.retinaDownscale, animated: false)
         launchSwitch.setOn(Prefs.launchAtLogin, animated: false)
         fastCaptureSwitch.setOn(Prefs.fastCapture, animated: false)
 
-        let granted = ScreenPermission.isGranted
-        permissionLabel.stringValue = granted ? Localization.text("已授权", "Granted") : Localization.text("未授权", "Not granted")
-        permissionLabel.textColor = granted ? .systemGreen : .systemOrange
-        dockSwitch.setOn(Prefs.showDockIcon, animated: false)
         cancelOnSwitch.setOn(Prefs.cancelOnAppSwitch, animated: false)
 
         languagePopup.selectItem(at: AppLanguage.allCases.firstIndex(of: Prefs.language) ?? 0)
+        refreshPermissions()
+    }
+
+    func refreshPermissions() {
+        let granted = ScreenPermission.isGranted
+        permissionLabel.stringValue = granted ? L("granted") : L("notgranted")
+        permissionLabel.textColor = granted ? .systemGreen : .systemOrange
         refreshHotKeyStatus()
     }
 
@@ -962,30 +868,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         applyStatus(ocrStatus, states[.ocr])
         applyStatus(pinStatus, states[.pin])
 
-        let hasConflict = states.values.contains { ![.registered, .verified, .awaitingVerification].contains($0) }
-        conflictHint.stringValue = hasConflict ? Localization.text("有快捷键注册失败、权限不足、与系统冲突，或按下无响应，请检查。", "Some shortcuts failed to register, lack permission, conflict with the system, or did not respond.") : ""
-        conflictHint.isHidden = true
-
         let inputGranted = InputPermission.isGranted
         hotKeyPermissionStatus.stringValue = inputGranted
-            ? Localization.text("输入监控：已授权", "Input Monitoring: Granted")
-            : Localization.text("输入监控：未授权", "Input Monitoring: Not granted")
-        hotKeyPermissionStatus.textColor = inputGranted ? .systemGreen : .systemRed
+            ? L("input.granted")
+            : L("input.optional")
+        hotKeyPermissionStatus.textColor = inputGranted ? .systemGreen : .secondaryLabelColor
         hotKeyPermissionButton.isHidden = inputGranted
     }
 
     private func applyStatus(_ label: NSTextField, _ state: HotKeyState?) {
-        // 状态只由左侧圆点表达，不在每一行追加解释文字，保持参考图的紧凑布局。
-        label.stringValue = ""
-        label.isHidden = true
-        switch state {
-        case .some(.verified), .some(.registered):
-            label.textColor = .systemGreen
-        case .some(.awaitingVerification), .some(.permissionRequired), .some(.systemConflict), .some(.failed), .some(.noResponse):
-            label.textColor = .systemRed
-        case .none:
-            label.textColor = .tertiaryLabelColor
-        }
+        label.stringValue = state.flatMap { $0.isConflict ? $0.title : nil } ?? ""
+        label.textColor = state?.color ?? .secondaryLabelColor
+        label.isHidden = label.stringValue.isEmpty
     }
 
     /// demo 行：左侧标题+说明，右侧控件；最小高度 52，上下各 10pt。
@@ -1063,7 +957,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.5"
     }
 
     // MARK: - 页面切换
@@ -1075,11 +969,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func showTab(_ index: Int) {
         let selected = min(max(index, 0), 2)
         if selected != 0 { formatPopup.closeList() }
+        if selected != 1, shortcutStack != nil { cancelRecordings() }
         if selected == 1, shortcutStack == nil {
             buildShortcutPage()
-            wireActions()
             refreshHotKeyStatus()
-            onHotKeysChanged?()
         } else if selected == 2, aboutStack == nil {
             buildAboutPage()
         }
@@ -1126,18 +1019,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         [
             "tab": selectedTab,
             "format": formatPopup.indexOfSelectedItem,
-            "retina": retinaSwitch.isOnForDiagnostics,
-            "launch": launchSwitch.isOnForDiagnostics,
+            "retina": retinaSwitch.isOn,
+            "launch": launchSwitch.isOn,
             "launchWidth": launchSwitch.frame.width,
             "launchHeight": launchSwitch.frame.height,
             "show": Prefs.showAfterCapture,
             "copy": Prefs.copyAfterCapture,
             "save": Prefs.saveAfterCapture,
-            "fast": fastCaptureSwitch.isOnForDiagnostics,
-            "dock": dockSwitch.isOnForDiagnostics,
-            "cancelOnSwitch": cancelOnSwitch.isOnForDiagnostics,
-            "switchWidth": dockSwitch.frame.width,
-            "switchHeight": dockSwitch.frame.height,
+            "fast": fastCaptureSwitch.isOn,
+            "cancelOnSwitch": cancelOnSwitch.isOn,
+            "switchWidth": cancelOnSwitch.frame.width,
+            "switchHeight": cancelOnSwitch.frame.height,
             "windowWidth": window?.contentRect(forFrameRect: window?.frame ?? .zero).width ?? 0,
             "path": pathLabel.stringValue,
             "generalHidden": generalPage.isHidden,
@@ -1189,28 +1081,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - 动作
 
     @objc private func chooseDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "选择"
-        panel.directoryURL = Prefs.effectiveSaveDirectory
-        if panel.runModal() == .OK, let url = panel.url {
-            Prefs.saveDirectory = url
-            refresh()
-        }
+        if SettingsActions.chooseSaveDirectory() { refresh() }
     }
 
     @objc private func changeLanguage(_ sender: SettingsPopUpButton) {
         guard AppLanguage.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
-        let language = AppLanguage.allCases[sender.indexOfSelectedItem]
-        guard Prefs.language != language else { return }
-        Prefs.language = language
-        Localization.notifyChanged()
-        NSApp.mainMenu?.update()
-        // 设置窗口当前页面需重建，保证语言切换即时生效；偏好已先持久化。
-        window?.close()
+        Localization.select(AppLanguage.allCases[sender.indexOfSelectedItem])
     }
 
     @objc private func changeFormat(_ sender: SettingsPopUpButton) {
@@ -1219,41 +1095,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func toggleRetina() {
-        Prefs.retinaDownscale = retinaSwitch.isOnForDiagnostics
+        Prefs.retinaDownscale = retinaSwitch.isOn
     }
 
     @objc private func toggleLaunchAtLogin(_ sender: SettingsSwitch) {
-        let enabled = sender.isOnForDiagnostics
-        do {
-            try Prefs.setLaunchAtLogin(enabled)
-        } catch {
-            sender.setOn(Prefs.launchAtLogin, animated: true)
-            let alert = NSAlert()
-            alert.messageText = enabled ? "无法开启登录启动" : "无法关闭登录启动"
-            alert.informativeText = "请确认 Perch 已放在「应用程序」文件夹中，然后重试。\n\(error.localizedDescription)"
-            alert.addButton(withTitle: "好")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-        }
+        SettingsActions.setLaunchAtLogin(sender.isOn)
         sender.setOn(Prefs.launchAtLogin, animated: true)
     }
 
     @objc private func toggleFastCapture(_ sender: SettingsSwitch) {
-        let enabled = sender.isOnForDiagnostics
-        Prefs.fastCapture = enabled
-        // 「快捷截图」承诺直接复制；打开时把旧的「复制」偏好一并打开。
-        if enabled { Prefs.copyAfterCapture = true }
-        onFastCaptureChanged?()
-    }
-
-    @objc private func toggleDockIcon(_ sender: SettingsSwitch) {
-        let show = sender.isOnForDiagnostics
-        Prefs.showDockIcon = show
-        NSApp.setActivationPolicy(show ? .regular : .accessory)
+        Prefs.fastCapture = sender.isOn
     }
 
     @objc private func toggleCancelOnSwitch(_ sender: SettingsSwitch) {
-        Prefs.cancelOnAppSwitch = sender.isOnForDiagnostics
+        Prefs.cancelOnAppSwitch = sender.isOn
     }
 
     @objc private func openPermissionSettings() {
@@ -1262,7 +1117,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if let openSystemSettingsHandlerForDiagnostics {
             openSystemSettingsHandlerForDiagnostics()
         } else {
-            ScreenPermission.openSystemSettings()
+            PermissionGuide.present(.screen)
         }
     }
 
@@ -1271,9 +1126,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    /// 菜单栏切换后同步设置窗口里的勾选状态。
-    func updateFastCapture(_ enabled: Bool) {
-        fastCaptureSwitch.setOn(enabled, animated: true)
+    func refreshLoginState() {
+        launchSwitch.setOn(Prefs.launchAtLogin, animated: true)
     }
 
     // MARK: - 功能诊断（不改变生产路径，只用于 --settings-test）
@@ -1297,7 +1151,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             "retinaHit": hit(retinaSwitch),
             "fastHit": hit(fastCaptureSwitch),
             "launchHit": hit(launchSwitch),
-            "dockHit": hit(dockSwitch),
             "cancelHit": hit(cancelOnSwitch),
             "formatWired": formatPopup.target != nil && formatPopup.action != nil,
             "chooseWired": choose?.target != nil && choose?.action != nil,
@@ -1328,23 +1181,32 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         openSystemSettingsHandlerForDiagnostics = handler
     }
 
+    func pressGuideForDiagnostics() -> Bool {
+        guard let content = window?.contentView, selectedTab == 2 else { return false }
+        content.layoutSubtreeIfNeeded()
+        let center = NSPoint(x: guideButton.bounds.midX, y: guideButton.bounds.midY)
+        guard content.hitTest(guideButton.convert(center, to: content)) === guideButton else { return false }
+        guideButton.performClick(nil)
+        return true
+    }
+
     func pressPermissionForDiagnostics() {
         permissionButton.performClick(nil)
     }
 
     func validateHotKeyForDiagnostics(_ combo: KeyCombo, slot: HotKeySlot) -> String? {
-        validate(combo, for: slot)
+        shortcuts.validate(combo, for: slot)
+    }
+
+    private func cancelRecordings() {
+        for recorder in [regionRecorder, windowRecorder, fullscreenRecorder, ocrRecorder, pinRecorder] {
+            recorder.cancelRecording()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
         formatPopup.closeList()
-        if shortcutStack != nil {
-            regionRecorder.cancelRecording()
-            windowRecorder.cancelRecording()
-            fullscreenRecorder.cancelRecording()
-            ocrRecorder.cancelRecording()
-            pinRecorder.cancelRecording()
-        }
+        if shortcutStack != nil { cancelRecordings() }
         onClose?()
         onClose = nil
     }

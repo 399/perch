@@ -6,8 +6,8 @@ enum MosaicStyle: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .mosaic: return "马赛克"
-        case .gaussian: return "高斯模糊"
+        case .mosaic: return L("tool.mosaic")
+        case .gaussian: return L("tool.blur")
         }
     }
 }
@@ -25,15 +25,15 @@ enum AnnotationTool: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .select: return "鼠标"
-        case .rectangle: return "矩形"
-        case .ellipse: return "椭圆"
-        case .line: return "线条"
-        case .arrow: return "箭头"
-        case .pen: return "铅笔"
-        case .highlighter: return "马克笔"
-        case .text: return "文字"
-        case .mosaic: return "马赛克"
+        case .select: return L("tool.select")
+        case .rectangle: return L("tool.rectangle")
+        case .ellipse: return L("tool.ellipse")
+        case .line: return L("tool.line")
+        case .arrow: return L("tool.arrow")
+        case .pen: return L("tool.pen")
+        case .highlighter: return L("tool.highlight")
+        case .text: return L("tool.text")
+        case .mosaic: return L("tool.mosaic")
         }
     }
 

@@ -96,13 +96,10 @@ private final class ClearButton: NSButton {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         widthAnchor.constraint(equalToConstant: 16).isActive = true
         heightAnchor.constraint(equalToConstant: 16).isActive = true
-        attributedTitle = NSAttributedString(
-            string: "✕",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: NSColor.white
-            ]
-        )
+        title = ""
+        image = TablerIcon.close.image(pointSize: 12)
+        contentTintColor = .systemRed
+        setAccessibilityLabel(L("key.clear"))
         updateColors()
     }
 
@@ -113,7 +110,7 @@ private final class ClearButton: NSButton {
 
     override func updateLayer() {
         layer?.opacity = isHighlighted ? 0.65 : 1
-        layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
+        layer?.backgroundColor = (NSColor.systemRed.withAlphaComponent(hovering ? 0.23 : 0.09)).cgColor
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -145,14 +142,14 @@ private final class ClearButton: NSButton {
     private func updateColors() {
         needsDisplay = true
         layer?.opacity = isHighlighted ? 0.65 : 1
-        layer?.backgroundColor = (hovering ? NSColor.systemRed : SettingsTheme.tertiaryLabel).cgColor
+        layer?.backgroundColor = (NSColor.systemRed.withAlphaComponent(hovering ? 0.23 : 0.09)).cgColor
     }
 }
 
 /// 录制提示条：与键帽外框一致的白底 / #EBEBEB 边 / 小阴影，只显示提示文字。
 /// 状态点单独放在行首，由 HotKeyRecorderView 控制呼吸。
 private final class RecordingPillView: NSView {
-    private let label = NSTextField(labelWithString: "请按下按键")
+    private let label = NSTextField(labelWithString: L("key.prompt"))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -191,7 +188,7 @@ private final class RecordingPillView: NSView {
 
     func setMessage(_ text: String, isError: Bool) {
         label.stringValue = text
-        label.textColor = SettingsTheme.secondaryText
+        label.textColor = isError ? .systemRed : SettingsTheme.secondaryText
     }
 
     private func updateColors() {
@@ -216,10 +213,10 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     private let keyPill = KeyPillView()
     private let pillContent = NSStackView()
     private let badgeStack = NSStackView()
-    private let placeholder = PassthroughLabel(labelWithString: "点击设置")
+    private let placeholder = PassthroughLabel(labelWithString: L("key.empty"))
     private let clearButton = ClearButton()
     private let recordingPill = RecordingPillView()
-    private let cancelButton = SettingsButton(title: "取消", target: nil, action: nil)
+    private let cancelButton = SettingsButton(title: L("cancel"), target: nil, action: nil)
     private let contentStack = NSStackView()
 
     private var isRecording = false
@@ -233,7 +230,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 32).isActive = true
-        toolTip = "点击键帽框设置快捷键"
+        toolTip = L("key.click")
 
         stateDot.translatesAutoresizingMaskIntoConstraints = false
         stateDot.wantsLayer = true
@@ -328,12 +325,17 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         }
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { endRecording() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func resignFirstResponder() -> Bool {
         endRecording()
         return true
     }
 
-    func cancelRecording() {
+    @objc func cancelRecording() {
         endRecording()
     }
 
@@ -345,7 +347,18 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     /// 状态点颜色：灰=未设置，绿=可用，红=异常。
     func setStatus(_ state: HotKeyState?) {
         statusState = state
+        toolTip = state?.title ?? L("key.click")
+        setAccessibilityValue(combo.display + " " + (state?.title ?? ""))
         updateStatusDot()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelRecording),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+        }
     }
 
     var isRecordingForDiagnostics: Bool { isRecording }
@@ -395,7 +408,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeFirstResponder(self)
         isRecording = true
-        recordingPill.setMessage("请按下按键", isError: false)
+        recordingPill.setMessage(L("key.prompt"), isError: false)
         setRecordingUI(true)
         installMonitor()
         onRecordingChanged?(true)
@@ -404,7 +417,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
     private func installMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isRecording else { return event }
+            guard let self, self.isRecording, event.window === self.window else { return event }
             self.handleKey(event)
             return nil
         }
@@ -442,7 +455,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
         validationError = nil
         hasValidationError = false
         guard let newCombo = KeyCombo.from(event: event) else {
-            showValidationError("无法识别该按键")
+            showValidationError(L("key.unknown"))
             return
         }
 
@@ -498,12 +511,7 @@ final class HotKeyRecorderView: NSView, NSGestureRecognizerDelegate {
             if !combo.isValid {
                 color = .tertiaryLabelColor
             } else {
-                switch statusState {
-                case .some(.systemConflict), .some(.failed), .some(.noResponse), .some(.awaitingVerification), .some(.permissionRequired):
-                    color = .systemRed
-                case .some(.registered), .some(.verified), .none:
-                    color = .systemGreen
-                }
+                color = statusState?.color ?? .secondaryLabelColor
             }
         }
         stateDot.layer?.backgroundColor = color.cgColor

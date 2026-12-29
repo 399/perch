@@ -1,6 +1,6 @@
 import AppKit
 
-/// Perch 的显式界面语言。默认中文，用户可在通用设置中切换为英文。
+/// Perch 的显式界面语言。默认跟随系统，用户可在通用设置中切换为英文。
 enum AppLanguage: String, CaseIterable {
     case system = "system"
     case chinese = "zh-Hans"
@@ -8,11 +8,15 @@ enum AppLanguage: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return Localization.text("跟随系统", "System")
+        case .system: return L("language.system")
         case .chinese: return "中文"
         case .english: return "English"
         }
     }
+}
+
+extension Bundle {
+    static let perchResources: Bundle = Bundle.main.bundleURL.pathExtension == "app" ? .main : .module
 }
 
 enum Product {
@@ -24,23 +28,34 @@ enum Product {
 enum Localization {
     static let didChange = Notification.Name("Perch.languageDidChange")
 
-    static var language: AppLanguage { Prefs.language }
+    private static let resources = Bundle.perchResources
+    private static var bundle = bundle(for: Prefs.language)
 
-    static var effectiveLanguage: AppLanguage {
-        switch language {
-        case .system:
-            let code = Locale.current.language.languageCode?.identifier ?? "zh"
-            return code.hasPrefix("en") ? .english : .chinese
-        case .chinese, .english:
-            return language
+    private static func bundle(for language: AppLanguage) -> Bundle {
+        let available = resources.localizations
+        let preferred = Bundle.preferredLocalizations(from: available, forPreferences: Locale.preferredLanguages)
+        let code = language == .system ? preferred.first : language.rawValue
+        guard let code, let name = available.first(where: { $0.lowercased() == code.lowercased() }),
+              let url = resources.url(forResource: name, withExtension: "lproj"),
+              let bundle = Bundle(url: url) else {
+            preconditionFailure("Missing Perch localization: \(language.rawValue)")
         }
+        return bundle
     }
 
-    static func text(_ chinese: String, _ english: String) -> String {
-        effectiveLanguage == .english ? english : chinese
-    }
-
-    static func notifyChanged() {
+    static func select(_ language: AppLanguage) {
+        guard Prefs.language != language else { return }
+        Prefs.language = language
+        bundle = bundle(for: language)
         NotificationCenter.default.post(name: didChange, object: nil)
     }
+
+    static func string(_ key: String) -> String {
+        bundle.localizedString(forKey: key, value: nil, table: nil)
+    }
+}
+
+func L(_ key: String, _ arguments: CVarArg...) -> String {
+    let text = Localization.string(key)
+    return arguments.isEmpty ? text : String(format: text, arguments: arguments)
 }

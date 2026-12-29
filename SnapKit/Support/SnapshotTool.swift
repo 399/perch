@@ -1,5 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
+import UniformTypeIdentifiers
+import VisionKit
 
 /// 开发期 UI 快照：不依赖屏幕录制权限，直接把窗口内容渲染成 PNG。
 @MainActor
@@ -153,7 +155,7 @@ enum SnapshotTool {
 
     private static func findFontSizeField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField,
-           field.accessibilityLabel() == "文字字号（像素）" {
+           field.accessibilityLabel() == L("size.label") {
             return field
         }
         for subview in view.subviews {
@@ -473,7 +475,7 @@ enum SnapshotTool {
                 print("step4 selected=\(String(describing: canvas.selectedIndex))")
                 ok = ok && canvas.selectedIndex == 0
 
-                func key(_ keyCode: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
+                @MainActor func key(_ keyCode: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
                     NSEvent.keyEvent(
                         with: .keyDown,
                         location: .zero,
@@ -659,7 +661,7 @@ enum SnapshotTool {
                 var tints = controller.toolbarIconTints()
                 var history = controller.historyAvailability()
                 print("step13 tints=\(tints) available=\(history)")
-                ok = ok && tints["close"] == "red" && tints["ocr"] == "label"
+                ok = ok && tints["confirm"] == "label" && tints["ocr"] == "label"
                 for index in 0..<9 { ok = ok && tints["tool\(index)"] == "label" }
                 ok = ok && tints["undo"] == (history.undo ? "label" : "tertiary")
                 ok = ok && tints["redo"] == (history.redo ? "label" : "tertiary")
@@ -738,15 +740,72 @@ enum SnapshotTool {
         let coordinator = CaptureCoordinator()
         coordinator.pinClipboard()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            let windows = NSApp.windows.filter { $0.level == .screenSaver && $0.isVisible }
+        Task { @MainActor in
+            let windows = NSApp.windows.filter { $0 is InlineEditorWindow && $0.isVisible }
             guard let window = windows.first,
                   let canvas = window.contentView as? InlineCanvasView else {
                 print("PIN WINDOW: FAIL")
-                NSApp.terminate(nil)
-                return
+                exit(1)
             }
+            if ImageAnalyzer.isSupported {
+                guard let live = canvas.liveText else { exit(1) }
+                await live.analysisTask?.value
+                canvas.layoutSubtreeIfNeeded()
+                let layer = live.overlay
+                let rect = canvas.imageRect
+                func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * y)
+                }
+                let start = at(0.24, 0.62)
+                let end = at(0.78, 0.36)
+                guard live.containsText(at: start), live.containsText(at: end),
+                      canvas.hitTest(start)?.isDescendant(of: live) == true else { print("hit failed"); exit(1) }
+                let t = ProcessInfo.processInfo.systemUptime
+                for (idx, pair) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)].enumerated() {
+                    guard let event = NSEvent.mouseEvent(with: pair.0, location: canvas.convert(pair.1, to: nil),
+                        modifierFlags: [], timestamp: t + Double(idx) * 0.1, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: idx, clickCount: 1, pressure: 1) else { exit(1) }
+                    NSApp.postEvent(event, atStart: false)
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+                let selected = layer.selectedText
+                guard layer.hasActiveTextSelection, selected.contains("Kit"), selected.contains("测试"),
+                      canvas.imageRect == rect else { print("Live Text drag failed: \(selected)"); exit(1) }
+                snapshot(window, to: "/tmp/snapkit-live-text.png")
+                @MainActor func key(_ keyCode: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags) -> Bool {
+                    guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                        timestamp: t + 1, windowNumber: window.windowNumber, context: nil,
+                        characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode)
+                    else { return false }
+                    return window.performKeyEquivalent(with: event)
+                }
+                guard key(8, "c", .command), pasteboard.string(forType: .string) == selected,
+                      key(53, "\u{1b}", []), !layer.hasActiveTextSelection, window.isVisible else {
+                    print("Live Text copy or Escape failed"); exit(1)
+                }
+                canvas.imageRect = rect.insetBy(dx: -32, dy: -16).offsetBy(dx: 14, dy: 20)
+                canvas.layoutSubtreeIfNeeded()
+                let moved = CGPoint(x: canvas.imageRect.midX, y: canvas.imageRect.minY + canvas.imageRect.height * 0.62)
+                let blank = CGPoint(x: canvas.imageRect.midX, y: canvas.imageRect.minY + 3)
+                guard live.containsText(at: moved), canvas.hitTest(blank) === canvas else {
+                    print("Live Text geometry failed"); exit(1)
+                }
+                canvas.tool = .pen
+                guard canvas.hitTest(moved) === canvas else { print("Pen blocked"); exit(1) }
+                canvas.tool = .select
+                canvas.imageRect = rect
+                print("LIVE TEXT: OK drag, copy, Escape, zoom, background and pen")
+            }
+            guard let menu = canvas.menu, let copy = menu.items.firstIndex(where: { $0.title == L("copy") }) else { exit(1) }
+            menu.performActionForItem(at: copy)
+            guard window.isVisible, canvas.statusMessage == L("copied"), pasteboard.data(forType: .png) != nil else { exit(1) }
             snapshot(window, to: "/tmp/snapkit-pin-window.png")
+            if let live = canvas.liveText {
+                canvas.tool = .mosaic
+                canvas.annotations = [Annotation(tool: .mosaic, start: .zero,
+                    end: CGPoint(x: canvas.imageSize.width, y: canvas.imageSize.height))]
+                guard live.overlay.analysis == nil, !live.overlay.hasActiveTextSelection else { exit(1) }
+            }
             print("PIN WINDOW: OK imageRect=\(canvas.imageRect) source=\(canvas.sourceImage.width)x\(canvas.sourceImage.height)")
             _ = coordinator
             NSApp.terminate(nil)
@@ -1132,6 +1191,22 @@ enum SnapshotTool {
             }
         }
         print("icons \(report.joined(separator: " "))")
+        let logo = Product.statusIcon
+        ok = ok && logo.isTemplate && logo.size == NSSize(width: 22, height: 22)
+        let preview = NSImage(size: NSSize(width: 68, height: 24))
+        preview.lockFocus()
+        for (x, background, foreground) in [(0, NSColor.white, NSColor.black), (34, .black, .white)] {
+            let tile = NSRect(x: x, y: 0, width: 34, height: 24)
+            logo.draw(in: tile.insetBy(dx: 6, dy: 1))
+            foreground.setFill()
+            tile.fill(using: .sourceIn)
+            background.setFill()
+            tile.fill(using: .destinationOver)
+        }
+        preview.unlockFocus()
+        if let cg = preview.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            writePNG(cg, to: "/tmp/perch-status-icon.png")
+        }
 
         // 对照图：每个图标画在 34pt 格子里，下面标注名字。
         let columns = 5
@@ -1195,8 +1270,50 @@ enum SnapshotTool {
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     }
 
+    private static func checkGuideReplay() -> Bool {
+        guard let app = NSApp.delegate as? AppDelegate else { return false }
+        let completed = Prefs.didOnboard
+        let progress = Prefs.onboardingStep
+        func visible<T: NSWindowController>(_ type: T.Type) -> T? {
+            NSApp.windows.filter(\.isVisible).compactMap { $0.windowController as? T }.first
+        }
+        let menu = app.makeStatusMenu()
+        let actions = menu.items.filter { !$0.isSeparatorItem }
+        guard actions.map(\.title) == [L("status.login"), L("settings"), L("status.quit")],
+              actions.allSatisfy({ $0.target === app && $0.action != nil }),
+              actions[0].state == (Prefs.launchAtLogin ? .on : .off) else { return false }
+        print("status menu=\(actions.map(\.title)) login=\(Prefs.launchAtLogin)")
+        menu.performActionForItem(at: 1)
+        guard NSApp.activationPolicy() == .regular, let opened = visible(SettingsWindowController.self) else { return false }
+        opened.selectAbout()
+        for finish in [false, true] {
+            guard let settings = visible(SettingsWindowController.self),
+                  settings.currentTabForDiagnostics() == 2 else { print("settings missing"); return false }
+            guard settings.pressGuideForDiagnostics() else { print("guide button missed"); return false }
+            guard let guide = visible(OnboardingWindowController.self),
+                  guide.exerciseReplayForDiagnostics(finish: finish) else { return false }
+            guard visible(OnboardingWindowController.self) == nil,
+                  visible(SettingsWindowController.self)?.currentTabForDiagnostics() == 2,
+                  Prefs.didOnboard == completed, Prefs.onboardingStep == progress else { return false }
+        }
+        visible(SettingsWindowController.self)?.close()
+        return NSApp.activationPolicy() == .accessory
+    }
+
     private static func settingsTest() {
         var ok = true
+        let guideSize = CGSize(width: 304, height: 198)
+        let display = CGRect(x: -1440, y: 140, width: 1440, height: 870)
+        for x in [-1430, -1100, -750] {
+            let frame = CGRect(x: x, y: 210, width: 730, height: 700)
+            let origin = PermissionGuide.placement(beside: frame, within: display, size: guideSize)
+            let guide = CGRect(origin: origin, size: guideSize)
+            ok = ok && display.contains(guide) && !guide.intersects(frame)
+        }
+        let compact = CGRect(x: 0, y: 0, width: 1024, height: 740)
+        let position = PermissionGuide.placement(beside: compact, within: compact, size: guideSize)
+        ok = ok && compact.contains(CGRect(origin: position, size: guideSize))
+        print("permission guide placement=\(ok)")
         let oldFormat = Prefs.saveFormat
         let oldRetina = Prefs.retinaDownscale
         let oldShow = Prefs.showAfterCapture
@@ -1229,12 +1346,11 @@ enum SnapshotTool {
         let state = controller.stateForDiagnostics()
         print("settings state=\(state)")
         ok = ok && state["tab"] as? Int == 0
-        ok = ok && state["format"] as? Int == 1
+        ok = ok && state["format"] as? Int == SaveFormat.allCases.firstIndex(of: .jpeg)
         ok = ok && state["retina"] as? Bool == true
         ok = ok && state["show"] as? Bool == true
         ok = ok && state["copy"] as? Bool == true
         ok = ok && state["save"] as? Bool == false
-        ok = ok && state["dock"] as? Bool == Prefs.showDockIcon
         ok = ok && state["cancelOnSwitch"] as? Bool == Prefs.cancelOnAppSwitch
         ok = ok && (state["switchWidth"] as? CGFloat) == 42
         ok = ok && (state["switchHeight"] as? CGFloat) == 24
@@ -1263,6 +1379,8 @@ enum SnapshotTool {
         ok = ok && Prefs.cancelOnAppSwitch != beforeCancel
         controller.pressCancelOnSwitchForDiagnostics()
 
+        controller.selectFormatForDiagnostics(0)
+        ok = ok && Prefs.saveFormat == .automatic
         controller.selectFormatForDiagnostics(2)
         ok = ok && Prefs.saveFormat == SaveFormat.allCases[2]
         controller.selectFormatForDiagnostics(1)
@@ -1288,9 +1406,9 @@ enum SnapshotTool {
         )
         let invalid = controller.validateHotKeyForDiagnostics(.unset, slot: .region)
         print("settings hotkey validation duplicate=\(duplicate ?? "nil") system=\(systemTaken ?? "nil") invalid=\(invalid ?? "nil")")
-        ok = ok && duplicate == "与另一项重复"
-        ok = ok && systemTaken == "系统快捷键占用"
-        ok = ok && invalid == "无法注册"
+        ok = ok && duplicate == L("key.duplicate")
+        ok = ok && systemTaken == L("key.system")
+        ok = ok && invalid == L("key.failed")
 
         controller.selectTabForSnapshot(1)
         let shortcutState = controller.stateForDiagnostics()
@@ -1306,12 +1424,16 @@ enum SnapshotTool {
         let metrics = controller.pageMetricsForDiagnostics()
         print("settings layout issues=\(issues) metrics=\(metrics)")
         ok = ok && issues.isEmpty
-        // 三个页面的 stack 高度必须与 Safari 中打开的 demo 1:1。
+        // 关于页在原有布局下新增 16pt 间距和 32pt 引导按钮。
         // HTML 基线：分组标题 18pt，关于页按各行实际行高计算（不含 73pt 顶栏）。
-        ok = ok && metrics["generalHeight"] == 749
+        ok = ok && metrics["generalHeight"] == 688
         ok = ok && metrics["shortcutHeight"] == 427
-        ok = ok && metrics["aboutHeight"] == 293
+        ok = ok && metrics["aboutHeight"] == 293 + 16 + 32
         controller.close()
+
+        let replayOK = checkGuideReplay()
+        print("settings guide replay=\(replayOK)")
+        ok = ok && replayOK
 
         // 格式与 Retina 缩放必须真的写进文件，而不是只改设置值。
         guard let base = testImage(width: 80, height: 40) else {
@@ -1323,30 +1445,47 @@ enum SnapshotTool {
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for format in SaveFormat.allCases {
-            let url = dir.appendingPathComponent("sample.\(format.fileExtension)")
+            let output = ImageExporter.Output(base, format: format, targetPointSize: CGSize(width: 40, height: 20))
+            let url = dir.appendingPathComponent(output.defaultFileName)
             do {
-                try ImageExporter.save(
-                    base,
-                    to: url,
-                    format: format,
-                    targetPointSize: CGSize(width: 40, height: 20)
-                )
+                try output.save(to: url)
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+                let type = source.flatMap { CGImageSourceGetType($0) } as String?
                 let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                let width = image?.width ?? 0
-                let height = image?.height ?? 0
-                let size = (try? Data(contentsOf: url).count) ?? 0
-                print("settings save \(format.rawValue) \(width)x\(height) bytes=\(size)")
-                ok = ok && width == 40 && height == 20 && size > 0
+                let expected: UTType = format == .jpeg ? .jpeg : .png
+                print("settings save \(format.rawValue): \(type ?? "nil") .\(url.pathExtension)")
+                ok = ok && image?.width == 40 && image?.height == 20 && type == expected.identifier
+                    && url.pathExtension == (expected == .jpeg ? "jpg" : "png")
             } catch {
                 print("settings save \(format.rawValue) failed: \(error)")
                 ok = false
             }
         }
 
+        guard let gradient = gradientSample() else { restore(); exit(1) }
+        guard let sample = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 512,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let buffer = sample.data?.assumingMemoryBound(to: UInt8.self) else { restore(); exit(1) }
+        for i in stride(from: 0, to: 128 * 512, by: 4) {
+            for c in 0..<3 { buffer[i + c] = .random(in: 0...255) }
+            buffer[i + 3] = 255
+        }
+        let noise = sample.makeImage()!
+        sample.clear(CGRect(x: 0, y: 0, width: 20, height: 20))
+        let transparent = sample.makeImage()!
+        ok = ok && ImageExporter.Output(noise, format: .automatic).contentType == .jpeg
+        ok = ok && ImageExporter.Output(transparent, format: .automatic).contentType == .png
+        let gradientOutput = ImageExporter.Output(gradient, format: .automatic)
+        let textOutput = ImageExporter.Output(demoImage(), format: .automatic)
+        print("automatic gradient=\(gradientOutput.fileExtension) annotated UI=\(textOutput.fileExtension)")
+        ok = ok && gradientOutput.contentType == .jpeg && textOutput.contentType == .png
+        ok = ok && ImageExporter.Output(gradient, format: .png).contentType == .png
+        ok = ok && Prefs.defaultSaveDirectory == URL.documentsDirectory.appendingPathComponent("perch", isDirectory: true)
+
         // 自动保存路径与「不显示浮层」应协同工作。
         Prefs.saveDirectory = dir
-        Prefs.saveFormat = .png
+        Prefs.saveFormat = .automatic
         Prefs.retinaDownscale = true
         Prefs.showAfterCapture = false
         Prefs.copyAfterCapture = false
@@ -1364,11 +1503,34 @@ enum SnapshotTool {
         print("settings autosave new=\(saved.sorted()) editors=\(coordinator.editorCount)")
         ok = ok && coordinator.editorCount == 0
         ok = ok && saved.count == 1 && saved.first?.hasSuffix(".png") == true
+        Prefs.retinaDownscale = false
+        for _ in 0..<2 {
+            coordinator.deliverCapture(gradient, screen: screen, captureRect: screen.frame)
+        }
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        let photos = files.filter { $0.pathExtension == "jpg" && !before.contains($0.lastPathComponent) }
+        print("automatic JPEG files=\(photos.count)")
+        ok = ok && photos.count == 2 && photos.allSatisfy { url in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+            return CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+                && decoded.width == gradient.width && decoded.height == gradient.height
+        }
 
         restore()
         try? FileManager.default.removeItem(at: dir)
         print("SETTINGS TEST: \(ok ? "OK" : "FAIL")")
         exit(ok ? 0 : 1)
+    }
+
+    private static func gradientSample() -> CGImage? {
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: 512, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let gradient = CGGradient(colorSpace: space, colorComponents: [0,0,1,1, 1,1,0,1],
+                                        locations: nil, count: 2) else { return nil }
+        ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 512, y: 0), options: [])
+        return ctx.makeImage()
     }
 
     private static func testImage(width: Int, height: Int) -> CGImage? {
@@ -1609,7 +1771,7 @@ enum SnapshotTool {
                         }
                     }
                     window.displayIfNeeded()
-                    print("toolbar \(state.0) frame=\(controller.toolbarSizeForDiagnostics()) groups=\(controller.visibleOptionGroups())")
+                    print("toolbar \(state.0) key=\(window.isKeyWindow) active=\(NSApp.isActive) frame=\(controller.toolbarSizeForDiagnostics()) groups=\(controller.visibleOptionGroups())")
                     snapshot(window, to: "/tmp/snapkit-toolbar-\(state.0).png")
                 }
                 capture(index + 1)
@@ -1728,10 +1890,12 @@ enum SnapshotTool {
         let pinned = !bar.isHidden && window.ignoresMouseEvents && corners.allSatisfy { $0.isHidden }
         controller.updateMousePassthrough(at: menu)
         let usable = !bar.isHidden && !window.ignoresMouseEvents
-        controller.cancelAction()
+        let changesPersist = controller.checkPinEditingForDiagnostics()
+        print("editing=\(changesPersist) managed=\(window.collectionBehavior.contains(.managed))")
+
         controller.updateMousePassthrough(at: empty)
-        var ok = hidden && inside && scaleOK && pinned && usable && bar.isHidden && window.ignoresMouseEvents && window.isVisible
-            && commands == ["复制", "下载", "编辑", "恢复比例", "关闭"]
+        var ok = changesPersist && window.collectionBehavior.contains(.managed) && window.level == .floating && hidden && inside && scaleOK && pinned && usable && bar.isHidden && window.ignoresMouseEvents && window.isVisible
+            && commands == [L("copy"), L("download"), L("edit"), L("restore"), L("close")]
         print("hidden=\(hidden) corners=\(inside) scale=\(scaleOK) fixed=\(pinned) usable=\(usable) commands=\(commands)")
         if let other = NSScreen.screens.first(where: { $0 !== screen }) {
             controller.updateMousePassthrough(at: center)

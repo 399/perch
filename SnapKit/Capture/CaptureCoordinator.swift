@@ -44,7 +44,7 @@ final class CaptureCoordinator {
             if let screen = NSScreen.screenUnderMouse ?? NSScreen.main {
                 let point = NSEvent.mouseLocation
                 ocrHUD.show(
-                    "剪贴板里没有图片或文字",
+                    L("capture.emptyClipboard"),
                     success: false,
                     near: CGRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2),
                     on: screen
@@ -90,12 +90,15 @@ final class CaptureCoordinator {
 
         // 先冻结屏幕再铺遮罩：取色和最终裁剪都基于同一张图，也不会把蒙层截进去。
         Task { @MainActor in
-            let images = await ScreenCapturer.captureScreens(NSScreen.screens)
-            self.isPreparingSelection = false
-            guard self.selection == nil else { return }
-            // 先保留菜单和悬停状态，再结束本应用菜单的鼠标跟踪。
-            self.trackingMenu?.cancelTrackingWithoutAnimation()
-            self.beginSelection(mode: mode, images: images)
+            defer { self.isPreparingSelection = false }
+            do {
+                let images = try await ScreenCapturer.captureScreens(NSScreen.screens)
+                guard self.selection == nil else { return }
+                self.trackingMenu?.cancelTrackingWithoutAnimation()
+                self.beginSelection(mode: mode, images: images)
+            } catch {
+                self.present(error)
+            }
         }
     }
 
@@ -143,14 +146,17 @@ final class CaptureCoordinator {
             try? await Task.sleep(nanoseconds: 120_000_000)
             do {
                 full = try await ScreenCapturer.captureScreen(screen)
+            } catch CaptureError.permissionDenied {
+                ScreenPermission.explainAndOpenSettings()
+                return
             } catch {
-                ocrHUD.show("识别失败，请重试", success: false, near: rect, on: screen)
+                ocrHUD.show(L("ocr.retry"), success: false, near: rect, on: screen)
                 return
             }
         }
 
         guard let cropped = ScreenCapturer.crop(full, selection: rect, screenFrame: screen.frame) else {
-            ocrHUD.show("识别失败，请重试", success: false, near: rect, on: screen)
+            ocrHUD.show(L("ocr.retry"), success: false, near: rect, on: screen)
             return
         }
         await recognizeAndCopy(cropped, near: rect, on: screen)
@@ -164,8 +170,10 @@ final class CaptureCoordinator {
                 scale: screen.backingScaleFactor
             )
             await recognizeAndCopy(image, near: hit.frame, on: screen)
+        } catch CaptureError.permissionDenied {
+            ScreenPermission.explainAndOpenSettings()
         } catch {
-            ocrHUD.show("识别失败，请重试", success: false, near: hit.frame, on: screen)
+            ocrHUD.show(L("ocr.retry"), success: false, near: hit.frame, on: screen)
         }
     }
 
@@ -176,7 +184,7 @@ final class CaptureCoordinator {
 
         guard !text.isEmpty else {
             NSSound.beep()
-            ocrHUD.show("未识别到文字", success: false, near: rect, on: screen)
+            ocrHUD.show(L("ocr.empty"), success: false, near: rect, on: screen)
             return
         }
 
@@ -184,7 +192,7 @@ final class CaptureCoordinator {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let lineCount = text.split(separator: "\n").count
-        ocrHUD.show("已识别 \(lineCount) 行，已复制", success: true, near: rect, on: screen)
+        ocrHUD.show(L("ocr.count", lineCount), success: true, near: rect, on: screen)
     }
 
     private func presentRegion(_ rect: CGRect, screen: NSScreen, frozen: CGImage?) async {
@@ -239,22 +247,20 @@ final class CaptureCoordinator {
     }
 
     private func autoSave(_ image: CGImage, screen: NSScreen, captureRect: CGRect) {
-        let directory = Prefs.effectiveSaveDirectory
         do {
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-            let url = directory.appendingPathComponent(ImageExporter.defaultFileName())
-            try ImageExporter.save(
-                image,
-                to: url,
-                format: Prefs.saveFormat,
-                targetPointSize: Prefs.retinaDownscale ? captureRect.size : nil
-            )
+            let directory = try Prefs.prepareSaveDirectory()
+            let output = ImageExporter.Output(image, targetPointSize: Prefs.retinaDownscale ? captureRect.size : nil)
+            let base = directory.appendingPathComponent(output.defaultFileName)
+            var url = base
+            var suffix = 2
+            while FileManager.default.fileExists(atPath: url.path) {
+                url = URL(fileURLWithPath: base.deletingPathExtension().path + " (\(suffix))." + output.fileExtension)
+                suffix += 1
+            }
+            try output.save(to: url)
         } catch {
             ocrHUD.show(
-                "自动保存失败：\(error.localizedDescription)",
+                L("save.autoError", error.localizedDescription),
                 success: false,
                 near: captureRect,
                 on: screen
@@ -266,7 +272,6 @@ final class CaptureCoordinator {
 
     private func ensurePermission() -> Bool {
         if ScreenPermission.isGranted { return true }
-        if ScreenPermission.request() { return true }
         ScreenPermission.explainAndOpenSettings()
         return false
     }
@@ -278,9 +283,9 @@ final class CaptureCoordinator {
         }
 
         let alert = NSAlert()
-        alert.messageText = "截图失败"
+        alert.messageText = L("capture.error")
         alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: L("ok"))
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }

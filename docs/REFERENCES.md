@@ -6,6 +6,8 @@
 > 原则：**只读参考，不复制 GPL 代码。** 本项目为 MIT。参考 MIT/BSD 项目时也建议
 > 重写而不是整段搬运，保证风格统一、责任边界清楚。
 
+待办优先级、新增来源和采用范围见 [TODO](TODO.md)。
+
 ## 1. 许可矩阵（2026-12-01 核对）
 
 | 项目 | 许可 | 能否复用代码 | 说明 |
@@ -47,11 +49,11 @@
 | 撤销 / 重做 | `EditorWindowController` | capcap `capcap/Editor/EditorShortcutRegistry.swift` | 快照数组最省事；提交前 push，重做栈在新增时清空 |
 | 编辑器窗口 / 工具栏 | `EditorWindowController`、`EditorToolbarView` | macshot `macshot/UI/Editor/EditorView.swift`、`EditorTopBarView.swift`；Capso `App/Sources/AnnotationEditor/AnnotationToolbar.swift` | 顶部工具栏 + 自适应画布；窗口尺寸按图片比例算，别超过屏幕 |
 | 复制 / 保存 | `SnapKit/Editor/ImageExporter.swift` | Capso `App/Sources/Editor/EditorOutputFormat.swift`；capcap `capcap/Capture/ClipboardManager.swift` | 粘贴板同时写 PNG 和 TIFF；保存用 `NSSavePanel` |
-| 菜单栏 | `SnapKit/App/AppDelegate.swift` | capcap `capcap/UI/StatusBarController.swift`；Snapzy `Snapzy/App/AppStatusBarController.swift` | `NSStatusItem` + `LSUIElement = true`；不显示 Dock 图标 |
+| 菜单栏 | `SnapKit/App/AppDelegate.swift` | capcap `capcap/UI/StatusBarController.swift`；Snapzy `Snapzy/App/AppStatusBarController.swift` | `NSStatusItem` + `LSUIElement = true`；仅打开设置时显示 Dock 图标 |
 | 权限引导 | `SnapKit/Support/Permissions.swift`、`InputPermission.swift` | capcap `ThirdParty/PermissionFlow/`；Capso `Packages/SharedKit/Sources/SharedKit/Permissions/PermissionManager.swift` | 屏幕录制用 `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`；输入监控用 `CGPreflightListenEventAccess` / `CGRequestListenEventAccess`；授权后通常要重启应用 |
 | 设置窗口 | `Settings/SettingsWindowController.swift` | capcap `capcap/Settings/`；Capso `App/Sources/Preferences/` | 快捷键行 + 选项行 + 权限状态 |
 | 长截图（后续） | 未实现 | ScrollSnap 全仓库；capcap `capcap/Capture/ScrollCapturer.swift`、`ScrollFrameMatcher.swift`；macshot `macshot/Capture/ScrollStitcher.swift` | 固定列/行做重叠匹配；滚动时保留上一帧，匹配失败要能回退 |
-| 取消与自动收起 | `SelectionView`、`SelectionSession`、`InlineEditorController` | `Prefs.cancelOnAppSwitch` + `NSWorkspace.didActivateApplicationNotification`；`rightMouseDown`；本地 key monitor | Esc、工具栏关闭按钮、非编辑右键、其他应用激活；应用激活自动取消可在设置「通用 → 其他」关闭 |
+| 取消与自动收起 | `SelectionView`、`SelectionSession`、`InlineEditorController` | `Prefs.cancelOnAppSwitch` + `NSWorkspace.didActivateApplicationNotification`；`rightMouseDown`；本地 key monitor | 贴图编辑时 Esc 或 ✓ 收起工具栏并保留标注，查看时 Esc 关闭贴图；应用激活自动取消可在设置「通用 → 其他」关闭 |
 | 剪贴板钉图 | `SnapKit/Capture/ClipboardPin.swift`、`CaptureCoordinator.pinClipboard` | Capso `App/Sources/AnnotationEditor/`；macshot `macshot/UI/Overlay/` | `NSPasteboard.general` 读 PNG/TIFF/NSImage；纯文本用 `NSGraphicsContext` 白底 2x 渲染成图片；复用原位编辑浮层，钉在指针附近；不需要屏幕录制权限 |
 | OCR | `SnapKit/Editor/TextRecognizer.swift`、`InlineEditorController.recognizeText`、`CaptureCoordinator.presentOCR` | Capso `Packages/OCRKit/`；macshot `macshot/Services/VisionOCR.swift`；Snapzy `Snapzy/Services/Media/OCR/` | 本机 Vision：`VNRecognizeTextRequest`，`recognitionLevel = .accurate`，语言 `zh-Hans`/`en-US`，`usesLanguageCorrection = true`；完全离线、无第三方依赖；按 boundingBox 聚合成行后复制纯文本，不做选择/二次编辑；`⌃⌥O` 快速 OCR 选区不压暗、窗口/选区浅灰，单击窗口/回车或拖拽选区后由 `OCRResultHUD` 浮窗提示并复制 |
 | 钉图 | `InlineEditorController` / `InlineCanvasView`、`CaptureCoordinator.pinClipboard` | Capso `App/Sources/Capture/PinnedScreenshotController.swift`；capcap `capcap/Capture/PinLauncher.swift` | 原位编辑器已支持置顶、拖动和滚轮缩放；剪贴板图片/文字入口 `⌃⌥P` 已接入，复用同一浮层 |
